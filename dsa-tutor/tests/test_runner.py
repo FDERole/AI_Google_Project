@@ -102,3 +102,8 @@ def test_memory_watcher_used_on_macos():
     code = "def f(n):\n    x = []\n    while n: x.append(bytearray(10**6))\n    return n\n"
     results = run_cases(code, "f", [[0], [1], [0]], watch_memory=True, memory_mb=300)
     assert [r.get("output") for r in results] == [0, None, 0] and "MemoryError" in results[1]["error"]
+
+
+def test_sets_are_shown_in_a_fixed_order():
+    rows = run("def f():\n    s = {'c', 'a', 'b'}\n    return 1\n", trace=True)["rows"]
+    assert rows[-1]["vars"]["s"] == "{'a', 'b', 'c'}"

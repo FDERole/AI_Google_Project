@@ -7,7 +7,7 @@ import pytest
 from dsa_tutor import hardware, lessons
 from dsa_tutor.harness import steps_in
 from dsa_tutor.ollama import Ollama, OllamaError
-from dsa_tutor.plan import Example, Plan, Solution, Spec, extract_json, make_plan, ollama_schema, parse_value
+from dsa_tutor.plan import Example, Optimal, Plan, Solution, Spec, align_steps, extract_json, make_plan, ollama_schema, parse_value
 from fakes import OPTIMAL, SOLUTION, SPEC, STATEMENT, FakeOllama, solution, spec
 
 
@@ -181,6 +181,19 @@ def test_step_comments(line, steps):
 def test_one_missing_step_number_does_not_cost_a_retry():
     plan, report = plan_and_report(FakeOllama(solutions=[solution(code=OPTIMAL.replace("# Step 3: ", "# "))]))
     assert report["tries"] == 1
+
+
+def test_steps_and_code_numbers_that_differ_are_aligned():
+    """From a real qwen3.5:9b reply: six steps, but the code's numbers mean something else."""
+    code = ("def f(s):\n    # Step 1: set up\n    left = 0\n    # Step 2 & 3: iterate\n    for c in s:\n"
+            "        # Step 5: shrink the window\n        left += 1\n    return left\n")
+    optimal = Optimal(steps=["a", "b", "c", "d", "e", "f"], code=code, complexity=SOLUTION["optimal"]["complexity"])
+    align_steps(optimal)
+    assert optimal.steps == ["Set up", "Iterate", "Shrink the window"]
+    assert [s for s, _ in lessons.code_blocks(optimal.code)] == [[], [1], [2], [3]]
+    before = optimal.code
+    align_steps(optimal)
+    assert optimal.code == before
 
 
 def test_combined_steps_are_all_shown():

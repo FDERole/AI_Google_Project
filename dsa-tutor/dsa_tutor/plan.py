@@ -126,8 +126,9 @@ class Pattern(BaseModel):
 
 
 class Optimal(BaseModel):
-    steps: list[str] = Field(min_length=2)
+    # The code comes first, because models follow the field order: the steps then describe code that exists.
     code: str = Text
+    steps: list[str] = Field(min_length=2)
     complexity: Complexity
 
 
@@ -205,6 +206,25 @@ def step_problem(optimal):
     return "the optimal code has no comments such as '# Step 1' to link it to the steps"
 
 
+def align_steps(optimal):
+    """Make step N of the logic and "# Step N" in the code mean the same thing.
+
+    If the numbers do not match, the comments in the code become the steps, so that every link is right.
+    """
+    lines = optimal.code.splitlines()
+    marked = [(i, steps_in(line)) for i, line in enumerate(lines) if steps_in(line)]
+    if sorted({n for _, found in marked for n in found}) == list(range(1, len(optimal.steps) + 1)):
+        return
+    texts = [re.split(r"\d\s*[:.)-]\s*", lines[i], maxsplit=1)[1:] for i, _ in marked]
+    if len(marked) < 2 or not all(text and text[0].strip() for text in texts):
+        return
+    optimal.steps = [text[0].strip()[:1].upper() + text[0].strip()[1:] for text in texts]
+    for number, (i, _) in enumerate(marked, 1):
+        indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+        lines[i] = f"{indent}# Step {number}: {texts[number - 1][0].strip()}"
+    optimal.code = "\n".join(lines) + "\n"
+
+
 @dataclass
 class Checked:
     result: object
@@ -249,6 +269,7 @@ def solution_validator(spec, tools=None, testing=lambda: None):
         solution.optimal.code = clean_code(solution.optimal.code)
         solution.optimal.steps = [re.sub(r"^\s*(?:step\s*)?\d+\s*[.):]\s*", "", s, flags=re.I).strip()
                                   for s in solution.optimal.steps]
+        align_steps(solution.optimal)
         errors = (check_code("brute-force", solution.brute_force.code, spec)
                   + check_code("optimal", solution.optimal.code, spec))
         if errors:
@@ -334,9 +355,10 @@ Fill in these fields:
 - pattern.name: the common name of the pattern behind the best solution, such as "Sliding window".
 - pattern.clues: 2 to 4 clues in this problem's text that point to the pattern.
 - pattern.why_it_helps: how the pattern removes the wasted work.
-- optimal.steps: 3 to 7 short plain-English steps. No code and no numbering.
-- optimal.code: the full best solution with short useful comments. Put a comment "# Step 1", "# Step 2" and so on \
-above the lines that carry out each step. Use every step number at least once.
+- optimal.code: the full best solution with short useful comments. Divide it into 3 to 7 steps. Above the lines of \
+each step, put a comment such as "# Step 1: remember what we have seen". Number the steps 1, 2, 3 in order.
+- optimal.steps: the same steps explained in plain English, one item for each "# Step" comment in your code, in the \
+same order. No code and no numbering.
 - complexity (for both): time and space such as "O(n)", with a one-sentence reason for each.
 
 Both solutions must define {name} at the top level with exactly these parameters. Do not use a Solution class. \

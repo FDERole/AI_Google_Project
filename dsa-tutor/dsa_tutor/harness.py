@@ -168,6 +168,8 @@ def show(value):
             text = " -> ".join(seen + (["..."] if value is not None else []))
         elif name == "TreeNode":
             text = f"node {value.val!r}"
+        elif name in ("set", "frozenset") and value:
+            text = "{" + ", ".join(sorted(map(repr, value))) + "}"  # a fixed order is easier to follow
         elif type(value).__repr__ is object.__repr__:
             text = f"{name}({', '.join(f'{k}={v!r}' for k, v in vars(value).items())})"
         else:
