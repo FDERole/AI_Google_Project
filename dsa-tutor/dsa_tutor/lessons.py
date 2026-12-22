@@ -5,8 +5,7 @@ cannot reveal a later step by accident.
 """
 import re
 
-from .harness import NODE_CLASSES
-from .plan import STEP
+from .harness import NODE_CLASSES, steps_in
 from .verify import matches
 
 TITLES = {1: "Understand", 2: "My idea", 3: "Brute force", 4: "Pattern", 5: "Optimal logic",
@@ -49,17 +48,17 @@ def full_code(plan):
 
 def code_blocks(code):
     """Split the optimal code at its "# Step N" comments. Joined, the blocks give the same code again."""
-    blocks, step, lines = [], None, []
+    blocks, steps, lines = [], [], []
     for line in code.splitlines():
-        match = STEP.match(line)
-        if match and any(text.strip() for text in lines):
-            blocks.append((step, "\n".join(lines)))
+        found = steps_in(line)
+        if found and any(text.strip() for text in lines):
+            blocks.append((steps, "\n".join(lines)))
             lines = []
-        if match:
-            step = int(match.group(1))
+        if found:
+            steps = found
         lines.append(line)
     if any(text.strip() for text in lines):
-        blocks.append((step, "\n".join(lines)))
+        blocks.append((steps, "\n".join(lines)))
     return blocks
 
 
@@ -292,10 +291,10 @@ async def stage_text(problem, plan, stage, chat, idea=None):
     elif stage == 6:
         yield dry_run(plan, problem["trace"])
     elif stage == 7:
-        for number, (step, block) in enumerate(code_blocks(optimal.code), 1):
-            known_step = step is not None and 1 <= step <= len(optimal.steps)
-            link = f"Step {step}: {optimal.steps[step - 1]}" if known_step else "Setup"
-            yield f"{'' if number == 1 else chr(10) * 2}### Piece {number}\n\n**{link}**\n\n{fence(block)}\n\n"
+        for number, (steps, block) in enumerate(code_blocks(optimal.code), 1):
+            link = "\n".join(f"Step {n}: {optimal.steps[n - 1]}" for n in steps if 1 <= n <= len(optimal.steps)) or "Setup"
+            shown = "\n".join(f"**{line}**" for line in link.splitlines())
+            yield f"{'' if number == 1 else chr(10) * 2}### Piece {number}\n\n{shown}\n\n{fence(block)}\n\n"
             request = (f"Here is one piece of the optimal code:\n{fence(block)}\nIt belongs to: {link}\n"
                        "In 1 to 3 sentences, explain why this piece exists and what would go wrong without it. "
                        "Do not repeat the code. Do not explain Python syntax. Start directly with the explanation.")

@@ -177,6 +177,17 @@ def show(value):
     return text if len(text) <= MAX_VALUE else text[:MAX_VALUE - 3] + "..."
 
 
+def steps_in(line):
+    """Step numbers in a comment such as "# Step 3", "# Step 2 & 3" or "# Steps 4-6"."""
+    match = re.match(r"\s*#\s*Steps?\s+(\d+(?:\s*(?:,|&|\+|/|and|to|-|\u2013)\s*(?:Step\s+)?\d+)*)", line, re.I)
+    if not match:
+        return []
+    numbers = [int(n) for n in re.findall(r"\d+", match.group(1))]
+    if len(numbers) == 2 and re.search(r"to|-|\u2013", match.group(1), re.I):
+        return list(range(numbers[0], min(numbers[1], numbers[0] + 20) + 1))
+    return numbers
+
+
 class Tracer:
     """Records local variables after each line of the solution has really run."""
 
@@ -188,9 +199,8 @@ class Tracer:
         for number, line in enumerate(code.splitlines(), 1):
             if re.match(r"(def|class)\b", line):
                 step = None  # a new top-level block starts outside any step
-            match = re.match(r"\s*#\s*Step\s+(\d+)", line, re.I)
-            if match:
-                step = int(match.group(1))
+            if found := steps_in(line):
+                step = ", ".join(map(str, found))
             self.steps[number] = step
 
     def record(self, frame, returned=None):

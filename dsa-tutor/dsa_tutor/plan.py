@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from .harness import NODE_CLASSES
+from .harness import NODE_CLASSES, steps_in
 from .ollama import OllamaError
 from .verify import check_tools, in_statement, report_for_model, verify
 
@@ -17,7 +17,6 @@ MAX_RETRIES = 3
 log = logging.getLogger("dsa_tutor")
 Kind = Literal["json", "linked_list", "tree"]
 Text = Field(min_length=1)
-STEP = re.compile(r"^\s*#\s*Step\s+(\d+)\b", re.I | re.M)
 
 
 def parse_value(text):
@@ -197,13 +196,13 @@ def check_code(label, code, spec):
     return []
 
 
-def step_problems(optimal):
-    """Mistakes in linking code to steps. Worth a retry, but not worth failing the lesson."""
-    used = {int(n) for n in STEP.findall(optimal.code)}
-    wanted = set(range(1, len(optimal.steps) + 1))
-    problems = [f"the optimal code has no '# Step {n}' comment" for n in sorted(wanted - used)]
-    problems += [f"the optimal code has '# Step {n}', but there is no step {n}" for n in sorted(used - wanted)]
-    return problems
+def step_problem(optimal):
+    """Without step comments, the code cannot be taught in pieces. A single missing number does not matter:
+    another try takes minutes on a slow computer."""
+    used = {n for line in optimal.code.splitlines() for n in steps_in(line)}
+    if used & set(range(1, len(optimal.steps) + 1)):
+        return None
+    return "the optimal code has no comments such as '# Step 1' to link it to the steps"
 
 
 @dataclass
@@ -256,9 +255,8 @@ def solution_validator(spec, tools=None, testing=lambda: None):
             raise ValueError("; ".join(errors))
         testing()
         report = verify(spec, solution, tools)
-        flaw = "; ".join(step_problems(solution.optimal)) or None
         score = 2 * (report["status"] == "passed") + (not report["failed"])
-        return Checked((solution, report), report_for_model(report), flaw, score)
+        return Checked((solution, report), report_for_model(report), step_problem(solution.optimal), score)
     return validate
 
 

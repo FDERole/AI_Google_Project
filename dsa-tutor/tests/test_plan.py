@@ -1,12 +1,17 @@
 import asyncio
 import json
+import re
 
 import pytest
 
 from dsa_tutor import hardware, lessons
+from dsa_tutor.harness import steps_in
 from dsa_tutor.ollama import Ollama, OllamaError
 from dsa_tutor.plan import Example, Plan, Solution, Spec, extract_json, make_plan, ollama_schema, parse_value
 from fakes import OPTIMAL, SOLUTION, SPEC, STATEMENT, FakeOllama, solution, spec
+
+
+NO_STEPS = re.sub(r"Step \d: ", "", OPTIMAL)
 
 
 def plan_and_report(fake):
@@ -57,7 +62,7 @@ def test_bad_spec_is_sent_back_and_fixed(bad, message):
     ("def length_of_longest_substring(s:\n", "not valid Python"),
     ("def other(s):\n    return 0\n", "must define"),
     ("def length_of_longest_substring(s, k):\n    return 0\n", "must take 1"),
-    (OPTIMAL.replace("# Step 3: ", "# "), "no '# Step 3'"),
+    (NO_STEPS, "no comments such as"),
 ])
 def test_bad_code_is_sent_back_and_fixed(code, message):
     fake = FakeOllama(solutions=[solution(code=code), SOLUTION])
@@ -66,14 +71,14 @@ def test_bad_code_is_sent_back_and_fixed(code, message):
 
 
 def test_missing_step_comment_does_not_fail_the_lesson():
-    code = OPTIMAL.replace("# Step 3: ", "# ")
+    code = NO_STEPS
     fake = FakeOllama(solutions=[solution(code=code)])
     assert plan_with(fake).solution.optimal.code == code
     assert len(fake.requests) == 4  # problem, tools, and only two tries, because the tests passed
 
 
 def test_flawed_but_usable_reply_beats_a_later_broken_one():
-    code = OPTIMAL.replace("# Step 3: ", "# ")
+    code = NO_STEPS
     assert plan_with(FakeOllama(solutions=[solution(code=code), "broken"])).solution.optimal.code == code
 
 
@@ -87,7 +92,7 @@ def test_failing_tests_are_sent_back_and_fixed():
 
 
 def test_a_passing_reply_beats_a_later_failing_one():
-    flawed = solution(code=OPTIMAL.replace("# Step 3: ", "# "))
+    flawed = solution(code=NO_STEPS)
     wrong = solution(code=OPTIMAL.replace("return best", "return 0"))
     plan, report = plan_and_report(FakeOllama(solutions=[flawed, wrong]))
     assert report["status"] == "passed"
@@ -132,7 +137,7 @@ def test_stream_that_stops_early_is_an_error():
 def test_code_blocks_join_back_to_the_same_code():
     blocks = lessons.code_blocks(OPTIMAL)
     assert "\n".join(text for _, text in blocks) == OPTIMAL.rstrip("\n")
-    assert [step for step, _ in blocks] == [None, 1, 2, 3, 4]
+    assert [step for step, _ in blocks] == [[], [1], [2], [3], [4]]
 
 
 def test_node_classes_are_part_of_the_copied_code():
@@ -164,3 +169,20 @@ def test_common_small_mistakes_are_cleaned_up():
     assert plan.solution.optimal.complexity.time == "O(n log(n))"
     assert "# start" in plan.solution.brute_force.code and "Step 1" not in plan.solution.brute_force.code
     assert plan.spec.comparison == "any_order"
+
+
+@pytest.mark.parametrize("line, steps", [
+    ("    # Step 3: go", [3]), ("# Step 2 & 3: go", [2, 3]), ("# Steps 4-6", [4, 5, 6]), ("# step 1, 2 and 3", [1, 2, 3]),
+    ("# Step 2 and Step 3", [2, 3]), ("# Step 2 - 3 is the limit", [2, 3]), ("x = 1  # Step 2", []), ("# Next step", [])])
+def test_step_comments(line, steps):
+    assert steps_in(line) == steps
+
+
+def test_one_missing_step_number_does_not_cost_a_retry():
+    plan, report = plan_and_report(FakeOllama(solutions=[solution(code=OPTIMAL.replace("# Step 3: ", "# "))]))
+    assert report["tries"] == 1
+
+
+def test_combined_steps_are_all_shown():
+    blocks = lessons.code_blocks(OPTIMAL.replace("# Step 2:", "# Step 2 & 3:"))
+    assert blocks[2][0] == [2, 3]
