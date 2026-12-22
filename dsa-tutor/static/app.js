@@ -189,14 +189,52 @@ function drawProblem() {
   $("problem-title").textContent = problem.title;
   document.title = `${problem.title} | DSA Tutor`;
   $("problem-text").textContent = problem.statement;
-  const box = $("verification");
-  box.className = problem.verification ? "warning" : "";
-  box.replaceChildren();
-  if (problem.verification) {
-    const label = document.createElement("strong");
-    label.textContent = "Unverified";
-    box.append(label, " " + problem.verification.detail);
+  $("verification").replaceChildren(...(problem.verification ? [verificationBox()] : []));
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+function verificationBox() {
+  const v = problem.verification, passed = v.status === "passed";
+  const box = element("div", "", passed ? "passed" : "warning");
+  box.append(element("strong", passed ? "Tests passed" : "Unverified"));
+  const ran = v.tries ? `${plural(v.examples, "example")} from the problem gave the right answer. Both solutions agreed on ${plural(v.compared, "other input")}.` : "";
+  if (v.reason) box.append(element("p", v.reason));
+  if (passed) box.append(element("p", ran));
+  if (v.case) {
+    const list = element("dl");
+    const row = (name, value) => { if (value !== null) list.append(element("dt", name), element("dd", value)); };
+    for (const [name, value] of Object.entries(v.case.input)) row(name, JSON.stringify(value));
+    row("Correct answer", v.case.expected);
+    row("Optimal solution", v.case.optimal);
+    row("Brute force", v.case.brute_force);
+    box.append(list);
   }
+  for (const note of v.notes) box.append(element("p", note));
+  if (!passed) {
+    if (v.tries > 1) box.append(element("p", `The model tried ${v.tries} times.`));
+    if (ran) box.append(element("p", ran));
+    const again = element("button", "Prepare again");
+    again.onclick = () => {
+      if (confirm("Prepare this lesson again? The current steps and questions will be replaced.")) attempt(() => prepareAgain(problem.id));
+    };
+    box.append(again);
+  }
+  return box;
+}
+
+async function prepareAgain(id) {
+  await call(`/problems/${id}/retry`, { method: "POST" });
+  request?.abort();
+  view++;
+  await showProblem(id);
 }
 
 async function showProblem(id) {
@@ -213,10 +251,7 @@ async function showProblem(id) {
   if (problem.status === "ready") return showStage();
   if (problem.status === "failed") {
     const [message, ...fix] = problem.error.split("\n\n");
-    return $("planning").replaceChildren(errorBox(new AppError(message, fix.join("\n\n")), () => attempt(async () => {
-      await call(`/problems/${id}/retry`, { method: "POST" });
-      await showProblem(id);
-    })));
+    return $("planning").replaceChildren(errorBox(new AppError(message, fix.join("\n\n")), () => attempt(() => prepareAgain(id))));
   }
   drawPlanning();
   setTimeout(() => { if (mine === view) attempt(() => showProblem(id)); }, 1500);
@@ -224,7 +259,7 @@ async function showProblem(id) {
 
 function drawPlanning() {
   const p = problem.progress || { label: "Preparing", attempt: 1, characters: 0 };
-  const again = p.attempt > 1 ? ` The last reply had a mistake, so this is try ${p.attempt} of 4.` : "";
+  const again = p.attempt > 1 ? ` The last reply had a mistake, so this is try ${p.attempt}.` : "";
   $("planning").innerHTML = `<h2>Preparing your lesson</h2><p class="working">${escapeHtml(p.label)}${p.characters ? `, ${p.characters} characters so far` : ""}</p>
     <p class="muted">${again} This can take several minutes without a GPU. You can close this page and come back, as long as the app keeps running.</p>
     <p>While you wait, think about how you would solve it. You will be asked in step 2.</p>`;
@@ -265,6 +300,7 @@ async function showStage() {
   drawSteps();
   $("stage-title").textContent = `${stage}. ${STEPS[stage - 1]}`;
   $("thread").replaceChildren();
+  $("code-check").replaceChildren(...(stage === 8 ? [verificationBox()] : []));
   $("content").innerHTML = '<p class="working">Writing this step</p>';
   $("ask-form").reset();
   $("ask-label").textContent = stage === 2 ? "How would you solve it?" : "Ask a question about this step";

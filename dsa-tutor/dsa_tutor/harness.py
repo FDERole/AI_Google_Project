@@ -4,8 +4,12 @@ Reads a job as JSON on stdin and writes a result as JSON on stdout.
 """
 import io
 import json
+import os
+import random
 import re
 import sys
+import threading
+import time
 
 MAX_ROWS = 300
 MAX_VALUE = 80
@@ -26,18 +30,63 @@ NODE_CLASSES = {
 }
 
 
-def limit_resources(memory_mb, cpu_seconds):
-    try:
-        import resource
-    except ImportError:  # Windows
+def limit_windows_memory(memory_mb):
+    """Put this process in a job object with a memory limit. Its child processes die with it."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64), ("flags", wintypes.DWORD),
+                    ("min_set", ctypes.c_size_t), ("max_set", ctypes.c_size_t), ("processes", wintypes.DWORD),
+                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("process_memory", ctypes.c_size_t),
+                    ("job_memory", ctypes.c_size_t), ("peak_process", ctypes.c_size_t), ("peak_job", ctypes.c_size_t)]
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.CreateJobObjectW.restype = kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job, info = kernel.CreateJobObjectW(None, None), Extended()
+    info.basic.flags = 0x200 | 0x2000  # JOB_MEMORY | KILL_ON_JOB_CLOSE
+    info.job_memory = memory_mb * 1024 * 1024
+    kernel.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+    kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())
+
+
+def watch_memory(memory_mb, out):
+    """macOS ignores RLIMIT_AS, so a thread stops the process when it has used too much memory."""
+    import resource
+    unit = 1 if sys.platform == "darwin" else 1024
+
+    def watch():
+        while resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit < memory_mb * 1024 * 1024:
+            time.sleep(0.05)
+        out.write(json.dumps({"ok": False, "error": f"MemoryError: used more than {memory_mb} MB"}) + "\n")
+        out.flush()
+        os._exit(1)
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def limit_resources(memory_mb, cpu_seconds, watch, out):
+    if os.name == "nt":
+        try:
+            limit_windows_memory(memory_mb)
+        except (OSError, AttributeError):
+            pass
         return
-    limits = [("RLIMIT_AS", memory_mb * 1024 * 1024), ("RLIMIT_CPU", cpu_seconds),
-              ("RLIMIT_FSIZE", 5 * 1024 * 1024), ("RLIMIT_CORE", 0)]
+    import resource
+    limits = [("RLIMIT_CPU", cpu_seconds), ("RLIMIT_FSIZE", 20 * 1024 * 1024), ("RLIMIT_CORE", 0)]
+    if watch:
+        watch_memory(memory_mb, out)
+    else:
+        limits.append(("RLIMIT_AS", memory_mb * 1024 * 1024))
     for name, value in limits:
         try:
             resource.setrlimit(getattr(resource, name), (value, value))
         except (AttributeError, ValueError, OSError):
-            pass  # not supported here, e.g. RLIMIT_AS on macOS
+            pass  # not supported here
 
 
 class Prints(io.StringIO):
@@ -49,6 +98,8 @@ class Prints(io.StringIO):
 
 
 def to_nodes(value, kind, ns):
+    if kind == "rng":
+        return random.Random(value)
     if kind == "linked_list":
         head = None
         for item in reversed(value or []):
@@ -173,7 +224,7 @@ class Tracer:
         return self
 
 
-def run(job):
+def run(job, args):
     ns = {"__name__": "solution"}
     kinds = [*job["param_kinds"], job["return_kind"]]
     for kind in dict.fromkeys(kinds):
@@ -181,7 +232,7 @@ def run(job):
             exec(NODE_CLASSES[kind], ns)
     exec(compile(job["code"], FILENAME, "exec"), ns)
     function = ns[job["function"]]
-    args = [to_nodes(a, k, ns) for a, k in zip(job["args"], job["param_kinds"])]
+    args = [to_nodes(a, k, ns) for a, k in zip(args, job["param_kinds"])]
     tracer = Tracer(job["code"]) if job["trace"] else None
     result = {}
     try:
@@ -199,15 +250,18 @@ def run(job):
 
 
 def main():
+    """Write one line per case as soon as it is done, so a later crash cannot lose earlier results."""
     job = json.loads(sys.stdin.read())
-    limit_resources(job["memory_mb"], job["cpu_seconds"])
-    out, sys.stdout, sys.stdin = sys.stdout, Prints(), io.StringIO()
-    try:
-        text = json.dumps(run(job))
-    except BaseException as exc:  # also SystemExit from the solution
-        text = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]})
-    out.write(text)
-    out.flush()
+    out, sys.stdin = sys.stdout, io.StringIO()
+    limit_resources(job["memory_mb"], job["cpu_seconds"], job["watch_memory"], out)
+    for args in job["cases"]:
+        sys.stdout = Prints()
+        try:
+            text = json.dumps(run(job, args))  # a fresh namespace each time, so cases cannot affect each other
+        except BaseException as exc:  # also SystemExit from the solution
+            text = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]})
+        out.write(text + "\n")
+        out.flush()
 
 
 if __name__ == "__main__":

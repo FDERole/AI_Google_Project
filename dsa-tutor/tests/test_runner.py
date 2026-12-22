@@ -5,7 +5,7 @@ import pytest
 
 from dsa_tutor import lessons
 from dsa_tutor.plan import Plan
-from dsa_tutor.runner import run_code
+from dsa_tutor.runner import run_cases, run_code
 from fakes import OPTIMAL, SOLUTION, SPEC
 
 
@@ -77,10 +77,28 @@ def test_dry_run_of_failing_code_says_so():
     plan = Plan(spec=SPEC, solution=SOLUTION)
     trace = run_code("def f(s):\n    x = 1\n    return x / 0\n", "f", ["a"], trace=True)
     assert "failed on this example" in lessons.dry_run(plan, trace)
-    assert "ZeroDivisionError" in lessons.verification(plan, trace)["detail"]
 
 
 def test_recursion_shows_the_call_depth():
     plan = Plan(spec=SPEC, solution=SOLUTION)
     trace = run_code("def f(n):\n    if n < 2:\n        return n\n    return f(n - 1) + f(n - 2)\n", "f", [3], trace=True)
     assert "f, depth 2" in lessons.dry_run(plan, trace)
+
+
+def test_results_before_and_after_a_hang_or_crash_are_kept():
+    code = "import os\ndef f(n):\n    while n == 1: pass\n    if n == 3: os._exit(1)\n    return n\n"
+    results = run_cases(code, "f", [[0], [1], [2], [3], [4]], timeout=1)
+    assert [r.get("output") for r in results] == [0, None, 2, None, 4]
+    assert results[1]["timeout"] and "crashed" in results[3]["error"]
+
+
+def test_cases_do_not_share_state():
+    code = "seen = []\ndef f(n):\n    seen.append(n)\n    return len(seen)\n"
+    assert [r["output"] for r in run_cases(code, "f", [[1], [2]])] == [1, 1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows uses a job object instead")
+def test_memory_watcher_used_on_macos():
+    code = "def f(n):\n    x = []\n    while n: x.append(bytearray(10**6))\n    return n\n"
+    results = run_cases(code, "f", [[0], [1], [0]], watch_memory=True, memory_mb=300)
+    assert [r.get("output") for r in results] == [0, None, 0] and "MemoryError" in results[1]["error"]

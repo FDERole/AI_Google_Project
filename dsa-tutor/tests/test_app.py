@@ -129,18 +129,50 @@ def test_show_full_code_unlocks_only_step_8(client, fake):
     assert teach(client, pid, 4).status_code == 403
 
 
-def test_phase_one_never_claims_tests_passed(client):
+def test_tests_passed_is_shown_after_real_tests(client):
     check = start(client)["verification"]
-    assert check["status"] == "unverified" and "full tests have not been run" in check["detail"]
+    assert check["status"] == "passed" and check["examples"] == 1 and check["compared"] >= 20
+    assert check["case"] is None and check["tries"] == 1
 
 
-def test_wrong_code_is_reported(tmp_path):
-    fake = FakeOllama(solutions=[solution(code=OPTIMAL.replace("return best", "return best + 1"))])
+def app_with(tmp_path, fake):
     db = Database(tmp_path / "t.db")
     db.set_setting("model", "qwen3.5:9b")
-    with TestClient(create_app(db, Ollama(fake.transport)), base_url="http://127.0.0.1:1") as client:
+    return TestClient(create_app(db, Ollama(fake.transport)), base_url="http://127.0.0.1:1"), db
+
+
+def test_wrong_code_is_reported_with_the_failing_case(tmp_path):
+    fake = FakeOllama(solutions=[solution(code=OPTIMAL.replace("return best", "return best + 1"))])
+    client, _ = app_with(tmp_path, fake)
+    with client:
         problem = start(client)
-    assert "returned 4 on example 1, but 3 was expected" in problem["verification"]["detail"]
+        check = problem["verification"]
+        assert check["status"] == "unverified" and check["tries"] == 4
+        assert check["case"]["input"] == {"s": "abcabcbb"}
+        assert (check["case"]["expected"], check["case"]["optimal"], check["case"]["brute_force"]) == ("3", "4", "3")
+        # the tutor is told as well, once the code is visible
+        client.post(f"/api/problems/{problem['id']}/show-code")
+        text_of(client.post(f"/api/problems/{problem['id']}/stages/8/ask", json={"text": "Is it right?"}))
+        assert "did not pass its tests" in fake.last_prompt()
+        # and the lesson can be prepared again
+        fake.solutions[:] = [solution()]
+        assert client.post(f"/api/problems/{problem['id']}/retry").status_code == 200
+        assert wait(client, problem["id"])["verification"]["status"] == "passed"
+        assert client.post(f"/api/problems/{problem['id']}/retry").status_code == 409
+
+
+def test_lessons_from_phase_one_are_kept_but_unverified(tmp_path, fake):
+    import sqlite3
+    client, db = app_with(tmp_path, fake)
+    with client:
+        pid = start(client)["id"]
+    with sqlite3.connect(db.path) as con:
+        con.execute("ALTER TABLE problems DROP COLUMN report")
+    Database(db.path)
+    client, _ = app_with(tmp_path, fake)
+    with client:
+        check = client.get(f"/api/problems/{pid}").json()["verification"]
+    assert check["status"] == "unverified" and "before the app could run tests" in check["reason"]
 
 
 def test_malformed_plan_fails_clearly_and_can_be_retried(client, fake):

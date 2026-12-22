@@ -9,7 +9,7 @@ from dsa_tutor.plan import Example, Plan, Solution, Spec, extract_json, make_pla
 from fakes import OPTIMAL, SOLUTION, SPEC, STATEMENT, FakeOllama, solution, spec
 
 
-def plan_with(fake):
+def plan_and_report(fake):
     async def go():
         client = Ollama(fake.transport)
         try:
@@ -17,6 +17,10 @@ def plan_with(fake):
         finally:
             await client.close()
     return asyncio.run(go())
+
+
+def plan_with(fake):
+    return plan_and_report(fake)[0]
 
 
 def test_schema_has_no_references():
@@ -58,19 +62,40 @@ def test_bad_spec_is_sent_back_and_fixed(bad, message):
 def test_bad_code_is_sent_back_and_fixed(code, message):
     fake = FakeOllama(solutions=[solution(code=code), SOLUTION])
     assert plan_with(fake).solution.optimal.code == OPTIMAL
-    assert message in fake.requests[2]["messages"][-1]["content"]
+    assert message in fake.requests[3]["messages"][-1]["content"]
 
 
 def test_missing_step_comment_does_not_fail_the_lesson():
     code = OPTIMAL.replace("# Step 3: ", "# ")
     fake = FakeOllama(solutions=[solution(code=code)])
     assert plan_with(fake).solution.optimal.code == code
-    assert len(fake.requests) == 5  # 1 for the problem, 4 tries for the solution
+    assert len(fake.requests) == 4  # problem, tools, and only two tries, because the tests passed
 
 
 def test_flawed_but_usable_reply_beats_a_later_broken_one():
     code = OPTIMAL.replace("# Step 3: ", "# ")
     assert plan_with(FakeOllama(solutions=[solution(code=code), "broken"])).solution.optimal.code == code
+
+
+def test_failing_tests_are_sent_back_and_fixed():
+    wrong = solution(code=OPTIMAL.replace(">= left", ">= 0"))  # forgets that the window has moved
+    fake = FakeOllama(solutions=[wrong, SOLUTION])
+    plan, report = plan_and_report(fake)
+    sent = fake.requests[3]["messages"][-1]["content"]
+    assert "different answers on a test input" in sent and "Your optimal code gave" in sent
+    assert report["status"] == "passed" and report["tries"] == 2 and plan.solution.optimal.code == OPTIMAL
+
+
+def test_a_passing_reply_beats_a_later_failing_one():
+    flawed = solution(code=OPTIMAL.replace("# Step 3: ", "# "))
+    wrong = solution(code=OPTIMAL.replace("return best", "return 0"))
+    plan, report = plan_and_report(FakeOllama(solutions=[flawed, wrong]))
+    assert report["status"] == "passed"
+
+
+def test_bad_test_tools_do_not_stop_the_lesson():
+    plan, report = plan_and_report(FakeOllama(tools=["nonsense"]))
+    assert report["status"] == "passed" and any("Random inputs" in n for n in report["notes"])
 
 
 def test_code_fences_and_numbering_are_removed():

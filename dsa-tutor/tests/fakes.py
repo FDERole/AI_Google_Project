@@ -41,6 +41,10 @@ OPTIMAL = """def length_of_longest_substring(s):
         best = max(best, right - left + 1)
     return best
 """
+TOOLS = {
+    "generator_code": "def generate_input(rng):\n    return [''.join(rng.choice('abc') for _ in range(rng.randint(0, 6)))]\n",
+    "checker_code": "def is_valid_input(s):\n    return isinstance(s, str)\n",
+}
 SOLUTION = {
     "brute_force": {"logic": "Check every substring.", "wasted_work": "It reads the same characters many times.",
                     "code": BRUTE, "complexity": {"time": "O(n^3)", "time_why": "Every pair, then a scan.",
@@ -66,10 +70,11 @@ def solution(**optimal):
 
 
 class FakeOllama:
-    def __init__(self, specs=None, solutions=None, text="A clear explanation."):
+    def __init__(self, specs=None, solutions=None, tools=None, text="A clear explanation."):
         self.models = [{"name": "qwen3.5:9b", "size": 7_600_000_000}]
         self.specs = list(specs or [SPEC])          # one reply per attempt; the last one repeats
         self.solutions = list(solutions or [SOLUTION])
+        self.tools = list(tools or [TOOLS])
         self.text = text
         self.requests = []
         self.running = True
@@ -84,6 +89,8 @@ class FakeOllama:
         fields = (body.get("format") or {}).get("properties", {})
         if "restatement" in fields:
             return self._next(self.specs)
+        if "generator_code" in fields:
+            return self._next(self.tools)
         if "brute_force" in fields:
             return self._next(self.solutions)
         return self.text

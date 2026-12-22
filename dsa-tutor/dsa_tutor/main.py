@@ -127,7 +127,7 @@ def create_app(database=None, ollama=None):
         result["code_unlocked"] = bool(problem["code_unlocked"])
         result["progress"] = progress.get(problem["id"])
         if problem["status"] == "ready":
-            result["verification"] = lessons.verification(Plan.model_validate(problem["plan"]), problem["trace"])
+            result["verification"] = lessons.verification(problem["report"])
         return result
 
     def stream(texts, save):
@@ -157,13 +157,14 @@ def create_app(database=None, ollama=None):
         chat = make_chat(model, thinking, think=thinking, temperature=0.1,
                          num_predict=10_000 if thinking else 4_096)
         try:
-            plan = await make_plan(statement, lambda messages, schema: chat(messages, schema=schema), report)
+            plan, tests = await make_plan(statement, lambda messages, schema: chat(messages, schema=schema), report)
             report("Running the code on the example", 0, 0)
             spec = plan.spec
             trace = await asyncio.to_thread(
                 run_code, plan.solution.optimal.code, spec.function_name, spec.examples[0].args,
                 param_kinds=[p.kind for p in spec.params], return_kind=spec.return_kind, trace=True)
-            db.update_problem(problem_id, status="ready", title=spec.title[:120], plan=plan.model_dump(), trace=trace)
+            db.update_problem(problem_id, status="ready", title=spec.title[:120], plan=plan.model_dump(), trace=trace,
+                              report=tests)
         except OllamaError as exc:
             db.update_problem(problem_id, status="failed", error=f"{exc.message}\n\n{exc.fix}")
         except PlanError as exc:
@@ -235,8 +236,9 @@ def create_app(database=None, ollama=None):
     @app.post("/api/problems/{problem_id}/retry")
     async def retry(problem_id: int):
         problem = load(problem_id)
-        if problem["status"] != "failed":
-            raise HTTPException(409, "Only a failed lesson can be tried again.")
+        verified = problem["report"] and problem["report"]["status"] == "passed"
+        if problem["status"] == "planning" or (problem["status"] == "ready" and verified):
+            raise HTTPException(409, "Only a failed or unverified lesson can be prepared again.")
         model = await ready_model()
         db.reset_lesson(problem_id)
         db.update_problem(problem_id, model=model)

@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS problems (
     error TEXT,                                   -- why planning failed
     plan TEXT,                                    -- validated Plan as JSON
     trace TEXT,                                   -- result of tracing the optimal code
+    report TEXT,                                  -- test report from verify.py
     model TEXT,
     current_stage INTEGER NOT NULL DEFAULT 1,     -- where the user is
     max_stage INTEGER NOT NULL DEFAULT 1,         -- furthest step unlocked one by one
@@ -48,6 +49,8 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as con:
             con.executescript(SCHEMA)
+            if "report" not in {row["name"] for row in con.execute("PRAGMA table_info(problems)")}:
+                con.execute("ALTER TABLE problems ADD COLUMN report TEXT")  # made by phase 1
         if os.name == "posix":
             self.path.chmod(0o600)
 
@@ -85,7 +88,7 @@ class Database:
         if row is None:
             return None
         problem = dict(row)
-        for key in ("plan", "trace"):
+        for key in ("plan", "trace", "report"):
             problem[key] = json.loads(problem[key]) if problem[key] else None
         return problem
 
@@ -96,7 +99,7 @@ class Database:
                 "FROM problems ORDER BY updated_at DESC, id DESC")]
 
     def update_problem(self, problem_id, **fields):
-        for key in ("plan", "trace"):
+        for key in ("plan", "trace", "report"):
             if fields.get(key) is not None:
                 fields[key] = json.dumps(fields[key])
         sets = ", ".join(f"{key} = ?" for key in fields)  # keys come from our own code only
@@ -113,7 +116,7 @@ class Database:
         with self._connect() as con:
             con.execute("DELETE FROM stages WHERE problem_id = ?", (problem_id,))
             con.execute("DELETE FROM messages WHERE problem_id = ?", (problem_id,))
-            con.execute("UPDATE problems SET status = 'planning', error = NULL, plan = NULL, trace = NULL, "
+            con.execute("UPDATE problems SET status = 'planning', error = NULL, plan = NULL, trace = NULL, report = NULL, "
                         "current_stage = 1, max_stage = 1, code_unlocked = 0 WHERE id = ?", (problem_id,))
 
     def fail_interrupted(self):

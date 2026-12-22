@@ -7,6 +7,7 @@ import re
 
 from .harness import NODE_CLASSES
 from .plan import STEP
+from .verify import matches
 
 TITLES = {1: "Understand", 2: "My idea", 3: "Brute force", 4: "Pattern", 5: "Optimal logic",
           6: "Dry run", 7: "Code, piece by piece", 8: "Full code"}
@@ -121,22 +122,13 @@ def outcome(plan, trace):
     return f"**Result:** `{trace['output']!r}`, but the expected answer is `{expected!r}`."
 
 
-def matches(output, expected, comparison):
-    if comparison == "any_order" and isinstance(output, list) and isinstance(expected, list):
-        return sorted(map(repr, output)) == sorted(map(repr, expected))
-    return output == expected
-
-
-def verification(plan, trace):
-    """Phase 1 does not run the full tests, so nothing may be called verified yet."""
-    if not trace or not trace.get("ok"):
-        detail = f"The code failed on example 1: {(trace or {}).get('error', 'it was not run')}."
-    elif matches(trace["output"], plan.spec.examples[0].expected, plan.spec.comparison):
-        detail = "The code gave the expected answer on example 1, but the full tests have not been run."
-    else:
-        detail = (f"The code returned {trace['output']!r} on example 1, "
-                  f"but {plan.spec.examples[0].expected!r} was expected.")
-    return {"status": "unverified", "detail": detail}
+def verification(report):
+    """What the page shows. "passed" only if a stored report says that the tests ran and passed."""
+    if not report:
+        return {"status": "unverified", "reason": "This lesson was made before the app could run tests.",
+                "case": None, "notes": []}
+    keys = ("status", "reason", "case", "notes", "examples", "compared", "tries")
+    return {key: report[key] for key in keys}
 
 
 # What the model may see at each step. Later steps include everything from earlier ones.
@@ -162,6 +154,11 @@ def facts(problem, plan, stage, idea=None):
         parts.append("Optimal steps:\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(optimal.steps, 1)))
     if stage >= 7:
         parts.append(f"Optimal code:\n{fence(optimal.code)}")
+        report = problem.get("report")
+        if not report or report["status"] != "passed":
+            reason = report["reason"] if report else "It was never tested."
+            parts.append(f"Warning: this code did not pass its tests. {reason} Say so if the student asks whether "
+                         "it is right, and do not call it correct.")
     if stage >= 8:
         parts.append(f"Optimal complexity:\n{complexity(optimal.complexity)}")
     return "\n\n".join(parts)

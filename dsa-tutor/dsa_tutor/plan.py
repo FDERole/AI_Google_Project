@@ -1,13 +1,16 @@
 """The structured plan that every lesson step is based on: ask for it, validate it, retry."""
 import ast
+import asyncio
 import json
 import re
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from .harness import NODE_CLASSES
 from .ollama import OllamaError
+from .verify import check_tools, in_statement, report_for_model, verify
 
 MAX_RETRIES = 3
 Kind = Literal["json", "linked_list", "tree"]
@@ -65,9 +68,13 @@ class Spec(BaseModel):
     function_name: str
     params: list[Param] = Field(min_length=1)
     return_kind: Kind
-    comparison: Literal["exact", "any_order", "any_valid"]
+    comparison: Literal["exact", "any_order", "any_order_nested", "any_valid"]
     examples: list[Example] = Field(min_length=1)
     test_inputs_json: list[str]
+
+    @property
+    def test_inputs(self):
+        return [parse_value(text) for text in self.test_inputs_json]
 
     @field_validator("function_name")
     @classmethod
@@ -121,6 +128,12 @@ class Solution(BaseModel):
     brute_force: BruteForce
     pattern: Pattern
     optimal: Optimal
+
+
+class Tools(BaseModel):
+    """Part 3: makes random test inputs. Written before the solutions, so it cannot favour them."""
+    generator_code: str = Text
+    checker_code: str = Text
 
 
 class Plan(BaseModel):
@@ -184,11 +197,40 @@ def step_problems(optimal):
     return problems
 
 
-def validate_spec(raw):
-    return Spec.model_validate(raw), []
+@dataclass
+class Checked:
+    result: object
+    error: str | None = None   # worth sending back
+    flaw: str | None = None    # small: worth one more try, but no more
+    score: int = 0             # which reply to keep if none is perfect
+
+    @property
+    def rank(self):
+        return self.score, not self.flaw
 
 
-def solution_validator(spec):
+def spec_validator(statement):
+    def validate(raw):
+        spec = Spec.model_validate(raw)
+        for example in spec.examples:
+            example.from_statement = example.from_statement and in_statement(example, statement)
+        spec.examples.sort(key=lambda e: not e.from_statement)  # teach with a real example if there is one
+        return Checked(spec)
+    return validate
+
+
+def tools_validator(spec):
+    def validate(raw):
+        tools = Tools.model_validate(raw)
+        for name in ("generator_code", "checker_code"):
+            setattr(tools, name, clean_code(getattr(tools, name)))
+        if error := check_tools(tools, spec):
+            raise ValueError(error)
+        return Checked(tools)
+    return validate
+
+
+def solution_validator(spec, tools=None, testing=lambda: None):
     def validate(raw):
         solution = Solution.model_validate(raw)
         solution.brute_force.code = clean_code(solution.brute_force.code)
@@ -199,7 +241,11 @@ def solution_validator(spec):
                   + check_code("optimal", solution.optimal.code, spec))
         if errors:
             raise ValueError("; ".join(errors))
-        return solution, step_problems(solution.optimal)
+        testing()
+        report = verify(spec, solution, tools)
+        flaw = "; ".join(step_problems(solution.optimal)) or None
+        score = 2 * (report["status"] == "passed") + (not report["failed"])
+        return Checked((solution, report), report_for_model(report), flaw, score)
     return validate
 
 
@@ -235,7 +281,7 @@ Fill in these fields:
 a linked list, "tree" for the root of a binary tree. Write lists and trees as arrays (trees in level order with null).
 - return_kind: the kind of the returned value. If the problem changes its input in place, return the changed input.
 - comparison: "exact" if there is one right answer, "any_order" if the items of the returned list can be in any \
-order, "any_valid" if several different answers are right.
+order, "any_order_nested" if the items inside its inner lists can be in any order too, "any_valid" if several different answers are right.
 - examples: every example in the problem, with from_statement true. If there are none, write one small example and \
 set from_statement to false. args_json is a string holding a JSON array with one value per parameter, such as \
 "[[2, 7, 11, 15], 9]". expected_json is a string holding the answer as JSON, such as "[0, 1]".
@@ -243,6 +289,24 @@ set from_statement to false. args_json is a string holding a JSON array with one
 
 If the problem asks for a class with several methods, use a function with two parameters, operations and arguments, \
 which returns the list of results."""
+
+TOOLS_PROMPT = """Write two small Python functions that help to test solutions to this coding problem. Do not solve it.
+
+<problem>
+{statement}
+</problem>
+
+The solution will be called as {signature}. Its arguments for the first example are: {example}
+
+Fill in these fields:
+- generator_code: def generate_input(rng): returns a list with one value per argument, in order. rng is a \
+random.Random object. Use only rng for randomness. Keep inputs small: at most 7 items, with small numbers or few \
+different letters, so that repeats and edge cases happen often.
+- checker_code: def is_valid_input({params}): returns True only if the arguments obey every rule in the problem, \
+such as sizes, sorted order and value ranges. If the problem promises something about the answer, such as "exactly \
+one solution exists", count the answers by brute force and return False unless the promise holds.
+
+Use plain Python values only. Linked lists and trees are given as lists. Include every import."""
 
 SOLUTION_PROMPT = """Solve this coding problem in Python, first by brute force and then in the best known way.
 
@@ -268,6 +332,12 @@ Both solutions must define {name} at the top level with exactly these parameters
 Include every import. Do not print or read input."""
 
 
+def tools_prompt(statement, spec):
+    params = ", ".join(p.name for p in spec.params)
+    return TOOLS_PROMPT.format(statement=statement, signature=f"{spec.function_name}({params})", params=params,
+                               example=spec.examples[0].args_json)
+
+
 def solution_prompt(statement, spec):
     signature = f"def {spec.function_name}({', '.join(p.name for p in spec.params)})"
     used = {p.kind for p in spec.params} | {spec.return_kind}
@@ -276,21 +346,27 @@ def solution_prompt(statement, spec):
     return SOLUTION_PROMPT.format(statement=statement, signature=signature, node_note=note, name=spec.function_name)
 
 
-async def ask(chat, prompt, schema, validate, progress, label):
-    """Ask for structured output. On a bad reply, send the error back, up to MAX_RETRIES times."""
+async def ask(chat, prompt, schema, validate, progress, label, retries=MAX_RETRIES):
+    """Ask for structured output and check it. On a problem, send the error back and try again.
+
+    Returns the best usable reply and the number of tries, or raises PlanError if none was usable.
+    """
     base = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
-    messages, best = base, None  # best: usable, but with a small flaw
-    for attempt in range(MAX_RETRIES + 1):
+    messages, best = base, None
+    for attempt in range(retries + 1):
         progress(label, attempt, 0)
         reply = ""
         try:
             async for text in chat(messages, schema):
                 reply += text
                 progress(label, attempt, len(reply))
-            result, soft_errors = validate(extract_json(reply))
-            if not soft_errors or attempt == MAX_RETRIES:
-                return result
-            best, error = result, "; ".join(soft_errors)
+            # In a thread, because checking may run code for several seconds.
+            checked = await asyncio.to_thread(lambda: validate(extract_json(reply)))
+            if best is None or checked.rank > best.rank:
+                best = checked
+            if not checked.error and (not checked.flaw or attempt > 0):
+                break
+            error = checked.error or checked.flaw
         except (ValueError, RecursionError) as exc:  # includes JSON and Pydantic errors
             error = explain_error(exc)
         except OllamaError as exc:
@@ -301,15 +377,24 @@ async def ask(chat, prompt, schema, validate, progress, label):
         messages = base + ([{"role": "assistant", "content": reply}] if reply else []) + [
             {"role": "user", "content": f"That reply had a problem: {error}\n"
                                         "Fix it and send the complete JSON object again."}]
-    if best is not None:
-        return best
-    raise PlanError(f"The model could not produce a usable plan after {MAX_RETRIES + 1} tries. "
-                    f"Last problem: {error}")
+    if best is None:
+        raise PlanError(f"The model could not produce a usable plan after {retries + 1} tries. "
+                        f"Last problem: {error}")
+    return best.result, attempt + 1
 
 
 async def make_plan(statement, chat, progress=lambda *_: None):
-    spec = await ask(chat, SPEC_PROMPT.format(statement=statement), ollama_schema(Spec), validate_spec,
-                     progress, "Reading the problem")
-    solution = await ask(chat, solution_prompt(statement, spec), ollama_schema(Solution), solution_validator(spec),
-                         progress, "Working out the solution")
-    return Plan(spec=spec, solution=solution)
+    """Return the plan and the test report."""
+    spec, _ = await ask(chat, SPEC_PROMPT.format(statement=statement), ollama_schema(Spec), spec_validator(statement),
+                        progress, "Reading the problem")
+    try:
+        tools, _ = await ask(chat, tools_prompt(statement, spec), ollama_schema(Tools), tools_validator(spec),
+                             progress, "Preparing test inputs")
+    except PlanError:
+        tools = None  # the report says that random inputs are missing
+    (solution, report), tries = await ask(
+        chat, solution_prompt(statement, spec), ollama_schema(Solution),
+        solution_validator(spec, tools, lambda: progress("Testing the solutions", 0, 0)),
+        progress, "Working out the solution")
+    report["tries"] = tries
+    return Plan(spec=spec, solution=solution), report
