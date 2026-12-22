@@ -327,7 +327,7 @@ function drawPlanning() {
   const p = problem.progress || { label: "Preparing", attempt: 1, characters: 0 };
   const again = p.attempt > 1 ? ` The last reply had a mistake, so this is try ${p.attempt}.` : "";
   $("planning").innerHTML = `<h2>Preparing your lesson</h2><p class="working">${escapeHtml(p.label)}${p.characters ? `, ${p.characters} characters so far` : ""}</p>
-    <p class="muted">${again} This can take several minutes without a GPU. You can close this page and come back, as long as the app keeps running.</p>
+    <p class="muted">${again} This can take several minutes without a dedicated graphics card. You can close this page and come back, as long as the app keeps running.</p>
     <p>While you wait, think about how you would solve it. You will be asked in step 2.</p>`;
 }
 

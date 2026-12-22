@@ -76,7 +76,7 @@ def main():
     if info["apple_silicon"]:
         print("   GPU: Apple Silicon (shares the RAM)")
     else:
-        print(f"   GPU memory: {info['vram_gb']} GB" if info["vram_gb"] else "   GPU: none found, so replies will be slower")
+        print(f"   GPU memory: {info['vram_gb']} GB" if info["vram_gb"] else "   GPU: no dedicated graphics card detected (built-in graphics do not help much), so replies will be slower")
 
     print("\n2. Python packages (into .venv, nothing is installed system-wide)")
     if not PYTHON.exists():

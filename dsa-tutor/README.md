@@ -31,7 +31,8 @@ exists and asks before it downloads anything.
 | 16 GB | `qwen3.5:9b` | about 6.6 GB |
 | 24 GB or more | `qwen3.8:27b` | about 18 GB |
 
-A model runs much faster when it fits in GPU memory. If yours does not, a smaller model may be nicer to use.
+A model runs much faster when it fits in the memory of a dedicated graphics card. Built-in graphics, such as Intel UHD,
+share the computer's RAM and do not help much. Without a dedicated card, start with `qwen3.5:4b`, even with 16 GB.
 
 ## Start
 
@@ -53,7 +54,7 @@ or `--no-browser` to stop the browser from opening.
 ## Use it
 
 Paste the whole problem, with its examples and constraints. The app first prepares and tests a plan, which can take
-several minutes without a GPU. Then you get nine steps:
+several minutes without a dedicated graphics card. Then you get nine steps:
 
 | Step | What happens |
 |---|---|
@@ -124,7 +125,7 @@ listed, because they need the internet.
 | "The model ... is not installed" | Go online and run the `ollama pull` command shown, or choose another model |
 | "Port 8765 is already in use" | The app is probably already running. Open http://127.0.0.1:8765, or start with `--port 8766` |
 | Not enough memory | Close other apps or choose a smaller model |
-| Very slow | Choose a smaller model and turn off thinking. `ollama ps` shows whether the GPU is used |
+| Very slow | Look at Memory in Task Manager: above about 90%, close other apps. Choose a smaller model and turn off thinking. `ollama ps` shows whether the GPU is used |
 | Often "Unverified" | Paste the full problem with examples, press **Prepare again**, turn on thinking, or use a larger model |
 | `Permission denied` on `./setup.sh` | Run `chmod +x setup.sh start.sh` |
 | Setup fails with an `ensurepip` or `venv` error on Ubuntu or Debian | Run `sudo apt install python3-venv`, delete `.venv`, then run setup again |
