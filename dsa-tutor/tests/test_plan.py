@@ -216,6 +216,7 @@ def test_an_example_copied_without_its_brackets_is_asked_for_again():
     validate = plan.spec_validator(COINS)
     bad, good = validate(coin_spec("[2, 3]")), validate(coin_spec("[[2], 3]"))
     assert "1 of the examples" in bad.flaw and bad.error is None
+    assert [e.args for e in bad.result.examples] == [[[1, 2, 5], 11]]
     assert good.flaw is None and good.rank > bad.rank
 
 

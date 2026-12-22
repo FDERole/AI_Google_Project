@@ -237,6 +237,19 @@ class Checked:
         return self.score, not self.flaw
 
 
+def drop_misshapen(spec):
+    """Remove examples and inputs where a list lost its brackets: [2, 3] instead of [[2], 3]."""
+    for i in range(len(spec.params)):
+        values = [args[i] for args in [*(e.args for e in spec.examples), *spec.test_inputs] if args[i] is not None]
+        is_list = 2 * sum(isinstance(v, list) for v in values) >= len(values)  # what most of them are
+
+        def fits(args):
+            return args[i] is None or isinstance(args[i], list) == is_list
+        # An example is needed to teach with, so keep them if none would be left.
+        spec.examples = [e for e in spec.examples if fits(e.args)] or spec.examples
+        spec.test_inputs_json = [text for text in spec.test_inputs_json if fits(parse_value(text))]
+
+
 def missing_examples(spec, statement):
     """How many examples of the problem text were not copied correctly. Each one has a line like "Output: 3"."""
     return max(0, len(re.findall(r"\boutput\s*:", statement, re.I)) - sum(e.from_statement for e in spec.examples))
@@ -245,6 +258,7 @@ def missing_examples(spec, statement):
 def spec_validator(statement):
     def validate(raw):
         spec = Spec.model_validate(raw)
+        drop_misshapen(spec)
         for example in spec.examples:
             example.from_statement = example.from_statement and in_statement(example, statement)
         if spec.comparison == "exact" and re.search(r"\bany\s+order\b", statement, re.I):
