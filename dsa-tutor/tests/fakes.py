@@ -70,11 +70,12 @@ def solution(**optimal):
 
 
 class FakeOllama:
-    def __init__(self, specs=None, solutions=None, tools=None, text="A clear explanation."):
+    def __init__(self, specs=None, solutions=None, tools=None, brutes=None, text="A clear explanation."):
         self.models = [{"name": "qwen3.5:9b", "size": 7_600_000_000}]
         self.specs = list(specs or [SPEC])          # one reply per attempt; the last one repeats
         self.solutions = list(solutions or [SOLUTION])
         self.tools = list(tools or [TOOLS])
+        self.brutes = list(brutes or [SOLUTION["brute_force"]])
         self.text = text
         self.requests = []
         self.running = True
@@ -93,6 +94,8 @@ class FakeOllama:
             return self._next(self.tools)
         if "brute_force" in fields:
             return self._next(self.solutions)
+        if "wasted_work" in fields:
+            return self._next(self.brutes)
         return self.text
 
     def handle(self, request):

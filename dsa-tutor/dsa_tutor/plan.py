@@ -283,7 +283,8 @@ def tools_validator(spec):
     return validate
 
 
-def solution_validator(spec, tools=None, testing=lambda: None):
+def solution_validator(spec, tools=None, testing=lambda: None, repair=False):
+    """repair: accept a reply where only the brute force is wrong, because that part is then asked for on its own."""
     def validate(raw):
         solution = Solution.model_validate(raw)
         solution.brute_force.code = clean_code(solution.brute_force.code)
@@ -300,7 +301,8 @@ def solution_validator(spec, tools=None, testing=lambda: None):
         testing()
         report = verify(spec, solution, tools)
         score = 2 * (report["status"] == "passed") + (not report["failed"])
-        return Checked((solution, report), report_for_model(report), step_problem(solution.optimal), score)
+        error = None if repair and report["brute_only"] else report_for_model(report)
+        return Checked((solution, report), error, step_problem(solution.optimal), score)
     return validate
 
 
@@ -389,18 +391,41 @@ Create every variable inside the function, because it is called many times. \
 Include every import. Do not print or read input."""
 
 
+# The wrong code is not shown: in tests, a small model explained its mistake correctly and then copied it again.
+BRUTE_PROMPT = """Write the simplest correct brute-force solution to this coding problem in Python.
+
+<problem>
+{statement}
+</problem>
+
+The function must be: {signature}
+{node_note}
+For this input, an earlier solution was wrong: {case}
+Before you write the code, decide what an impossible or empty case returns, and what the code that receives this value \
+must do with it.
+
+Fill in these fields:
+- logic: how the solution works, in 2 to 4 sentences.
+- wasted_work: exactly which work it repeats or does for nothing.
+- code: the full solution. Try every possibility in the most direct way. It must be correct, even if it is slow. Do not \
+store earlier results to make it faster.
+- complexity: time and space such as "O(n)", with a one-sentence reason for each.
+
+Define {name} at the top level with exactly these parameters. Include every import. Do not print or read input."""
+
+
 def tools_prompt(statement, spec):
     params = ", ".join(p.name for p in spec.params)
     return TOOLS_PROMPT.format(statement=statement, signature=f"{spec.function_name}({params})", params=params,
                                example=spec.examples[0].args_json)
 
 
-def solution_prompt(statement, spec):
+def solution_prompt(statement, spec, template=SOLUTION_PROMPT, **extra):
     signature = f"def {spec.function_name}({', '.join(p.name for p in spec.params)})"
     used = {p.kind for p in spec.params} | {spec.return_kind}
     classes = "\n".join(source for kind, source in NODE_CLASSES.items() if kind in used)
     note = f"These classes already exist. Do not define them again:\n{classes}" if classes else ""
-    return SOLUTION_PROMPT.format(statement=statement, signature=signature, node_note=note, name=spec.function_name)
+    return template.format(statement=statement, signature=signature, node_note=note, name=spec.function_name, **extra)
 
 
 async def ask(chat, prompt, schema, validate, progress, label, retries=MAX_RETRIES):
@@ -435,13 +460,33 @@ async def ask(chat, prompt, schema, validate, progress, label, retries=MAX_RETRI
                  "from the beginning, in a different way.") if error == previous else ""
         previous = error
         # Only the latest bad reply is sent back, so the prompt stays inside the context window.
-        messages = base + ([{"role": "assistant", "content": reply}] if reply else []) + [
-            {"role": "user", "content": f"That reply had a problem: {error}{again}\n"
+        # After a repeated mistake it is left out too, because models tend to copy it.
+        messages = base + ([{"role": "assistant", "content": reply}] if reply and not again else []) + [
+            {"role": "user", "content": f"Your last reply had a problem: {error}{again}\n"
                                         "Fix it and send the complete JSON object again."}]
     if best is None:
         raise PlanError(f"The model could not produce a usable plan after {retries + 1} tries. "
                         f"Last problem: {error}")
     return best.result, attempt + 1
+
+
+async def repair_brute_force(chat, statement, spec, solution, report, tools, testing, progress, retries):
+    """Ask for the brute force alone. Returns the better solution, its report and the number of tries."""
+    case = report["case"]
+    text = json.dumps(case["input"], ensure_ascii=False)
+    if case["expected"] is not None:
+        text += f". The correct answer is {case['expected']}."
+
+    def validate(raw):
+        return solution_validator(spec, tools, testing)({**solution.model_dump(), "brute_force": raw})
+
+    try:
+        (fixed, new_report), tries = await ask(
+            chat, solution_prompt(statement, spec, BRUTE_PROMPT, case=text), ollama_schema(BruteForce), validate,
+            progress, "Correcting the simple solution", retries)
+    except PlanError:
+        return solution, report, retries + 1
+    return (fixed, new_report, tries) if not new_report["failed"] else (solution, report, tries)
 
 
 async def make_plan(statement, chat, progress=lambda *_: None):
@@ -453,10 +498,17 @@ async def make_plan(statement, chat, progress=lambda *_: None):
                              progress, "Preparing test inputs")
     except PlanError:
         tools = None  # the report says that random inputs are missing
+
+    def testing():
+        progress("Testing the solutions", 0, 0)
+
     (solution, report), tries = await ask(
         chat, solution_prompt(statement, spec), ollama_schema(Solution),
-        solution_validator(spec, tools, lambda: progress("Testing the solutions", 0, 0)),
-        progress, "Working out the solution")
+        solution_validator(spec, tools, testing, repair=True), progress, "Working out the solution")
+    if report["brute_only"] and tries <= MAX_RETRIES:
+        solution, report, more = await repair_brute_force(
+            chat, statement, spec, solution, report, tools, testing, progress, MAX_RETRIES - tries)
+        tries += more
     report["tries"] = tries
     if missing := missing_examples(spec, statement):
         report["notes"].append(f"{missing} of the examples in the problem text could not be read, so they were not tested.")

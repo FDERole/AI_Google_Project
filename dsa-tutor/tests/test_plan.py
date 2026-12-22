@@ -252,3 +252,21 @@ def test_other_forms_of_the_pattern_name_are_hidden(name, leak, fine):
     for size in (1, 7, 500):
         assert not re.search(r"window|hash|pointers", shown(leak + padding, size), re.I), shown(leak, size)
         assert shown(fine + padding, size) == fine + padding
+
+
+WRONG_BRUTE = {**SOLUTION["brute_force"], "code": "def length_of_longest_substring(s):\n    return 0\n"}
+
+
+def test_only_a_wrong_brute_force_is_written_again():
+    fake = FakeOllama(solutions=[{**SOLUTION, "brute_force": WRONG_BRUTE}])
+    made, report = plan_and_report(fake)
+    assert (report["status"], report["tries"]) == ("passed", 2)
+    assert "return 0" not in made.solution.brute_force.code
+    request = fake.requests[-1]["messages"]
+    assert len(fake.requests) == 4 and "abcabcbb" in request[-1]["content"] and "return 0" not in str(request)
+
+
+def test_a_brute_force_that_stays_wrong_is_unverified_after_three_retries():
+    fake = FakeOllama(solutions=[{**SOLUTION, "brute_force": WRONG_BRUTE}], brutes=[WRONG_BRUTE])
+    _, report = plan_and_report(fake)
+    assert (report["status"], report["tries"], len(fake.requests)) == ("unverified", 4, 6)

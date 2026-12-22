@@ -196,7 +196,9 @@ def verify(spec, solution, tools=None):
     elif compared < MIN_COMPARED:
         reason = f"Only {compared} test inputs could be compared, which is too few."
     return {"status": "unverified" if reason else "passed", "reason": reason, "case": failure or unclear,
-            "failed": failure is not None, "examples": examples_passed, "compared": compared, "notes": notes, "cases": trusted}
+            "failed": failure is not None,
+            # The optimal solution handled this case, so only the brute force needs to be written again.
+            "brute_only": bool(failure) and failure["problem"].startswith("The brute-force"), "examples": examples_passed, "compared": compared, "notes": notes, "cases": trusted}
 
 
 def report_for_model(report):
