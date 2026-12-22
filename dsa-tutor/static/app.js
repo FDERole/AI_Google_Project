@@ -276,7 +276,7 @@ function verificationBox() {
   const v = problem.verification, passed = v.status === "passed";
   const box = element("div", "", passed ? "passed" : "warning");
   box.append(element("strong", passed ? "Tests passed" : "Unverified"));
-  const ran = v.tries ? `${plural(v.examples, "example")} from the problem gave the right answer. Both solutions agreed on ${plural(v.compared, "other input")}.` : "";
+  const ran = v.tries ? `${plural(v.examples, "example")} from the problem gave the right answer. The lesson's brute-force and optimal solutions agreed on ${plural(v.compared, "other input")}.` : "";
   if (v.reason) box.append(element("p", v.reason));
   if (passed) box.append(element("p", ran));
   if (v.case) {
@@ -375,6 +375,7 @@ async function showStage() {
   $("back").hidden = !jumped;
   $("back").textContent = `Go back to step ${problem.max_stage}`;
   $("next").textContent = stage === 8 ? "Write it from memory" : "Next";
+  $("next").classList.add("primary");
   $("show-code").hidden = stage >= 8;
   $("simplify").hidden = $("ask-form").hidden = $("content").hidden = stage === 9;
   $("recall").hidden = stage !== 9;
@@ -443,6 +444,7 @@ function drawRecall(state, first) {
   $("restart").hidden = !state.result && state.active;
   $("feedback").disabled = !state.result || Boolean(state.result.error);
   $("next").textContent = state.active ? "Skip for now" : "Finish";
+  $("next").classList.toggle("primary", !state.active);
   drawResult(state);
 }
 

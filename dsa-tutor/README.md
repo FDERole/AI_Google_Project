@@ -1,51 +1,149 @@
 # DSA Tutor
 
-A local web app that teaches you to solve data-structure and algorithm problems, one step at a time. It uses a model
-running in [Ollama](https://ollama.com) on your computer. After setup it needs no internet.
-
-**Status: Phase 3.** All nine steps, history and retries work. UI polish and the full README come in Phase 4.
+A local web app that teaches you to solve data-structure and algorithm problems in Python. You paste a problem, and it
+takes you from brute force to the best solution, one step at a time. It uses a model running in
+[Ollama](https://ollama.com) on your own computer. After setup it needs no internet, account or API key.
 
 ## Set up (once, needs internet)
 
-1. Install Python 3.10 or newer, and [Ollama](https://ollama.com/download). Open Ollama.
-2. In this folder, run `./setup.sh` on macOS or Linux, or `setup.bat` on Windows.
+1. Install [Python](https://www.python.org/downloads/) 3.10 or newer.
+2. Install [Ollama](https://ollama.com/download) and open it.
+3. Run setup in this folder.
 
-Setup checks your hardware, installs the Python packages into `.venv`, and suggests a model. It asks before it
-downloads one.
+   macOS or Linux:
+
+   ```bash
+   ./setup.sh
+   ```
+
+   Windows:
+
+   ```bat
+   setup.bat
+   ```
+
+Setup shows your hardware, installs the Python packages into `.venv`, and suggests a model. It checks that the model
+exists and asks before it downloads anything.
+
+| Memory (RAM or GPU) | Model | Download |
+|---|---|---|
+| 8 GB | `qwen3.5:4b` | about 4 GB |
+| 16 GB | `qwen3.5:9b` | about 8 GB |
+| 24 GB or more | `qwen3.8:27b` | about 19 GB |
+
+A model runs much faster when it fits in GPU memory. If yours does not, a smaller model may be nicer to use.
 
 ## Start
 
-Run `./start.sh`, or `start.bat` on Windows. Then open http://127.0.0.1:8765. Lessons are saved in `data/tutor.db`.
+macOS or Linux:
 
-## What "Tests passed" means
+```bash
+./start.sh
+```
 
-Before a lesson starts, the app runs a brute-force and an optimal solution:
+Windows:
 
-1. Both must give the right answer on every example found in your problem text.
-2. Both must agree on small random inputs, and at least 3 inputs must be compared.
+```bat
+start.bat
+```
 
-If a test fails, the model gets the failing case and up to 3 more tries. If it still fails, you see "Unverified" with
-the failing case. Passing is strong evidence, not proof: the same model writes both solutions, so paste the examples
-with the problem.
+Your browser opens http://127.0.0.1:8765. Press Ctrl+C in the terminal to stop. Add `--port 9000` to use another port,
+or `--no-browser` to stop the browser from opening.
 
-## Results and retries
+## Use it
 
-The app decides each result from what you did:
+Paste the whole problem, with its examples and constraints. The app first prepares and tests a plan, which can take
+several minutes without a GPU. Then you get nine steps:
+
+| Step | What happens |
+|---|---|
+| 1. Understand | The problem in simple words |
+| 2. My idea | You explain your idea and get an honest review. Optional |
+| 3. Brute force | The simple solution, and the work it wastes |
+| 4. Pattern | The pattern, and the clues that point to it |
+| 5. Optimal logic | The best solution in plain steps, without code |
+| 6. Dry run | Every variable at every step, recorded while the real code runs |
+| 7. Code pieces | Each block, why it exists, and its step from 5 |
+| 8. Full code | The complete solution to copy |
+| 9. Recall | You write it from memory and test it. Optional |
+
+A step stays locked until you reach it. **Show full code now** jumps to step 8. **Explain more simply** and the
+question box work in steps 1 to 8.
+
+### What "Tests passed" means
+
+The app runs a brute-force and an optimal solution before the lesson starts:
+
+1. Both must give the right answer on every example found in your problem text. A brute force that is only too slow
+   for an example is allowed.
+2. Both must agree on small test inputs, and at least 3 inputs must be compared.
+
+If a test fails, the model gets the failing case and up to 3 more tries. If it still fails, you see **Unverified** with
+the reason. Press **Prepare again** to start over.
+
+Passing is strong evidence, not proof. The same model writes both solutions, so both can misread the problem in the
+same way. The tests check the answers, not whether the "best" solution really is the fastest. The explanations are
+written by the model and are not tested.
+
+### Results and retries
 
 - **Solved myself:** your code passed in step 9 without help.
 - **Needed hints:** it passed after a hint, feedback on failing code, or opening steps 3 to 8 during recall.
 - **Only viewed the code:** you saw the full code and have not passed step 9 yet.
 
-The first retry is due the day after you see the code. Each due retry that you solve without help moves the next one to
-3, then 7, then 21 days. Needing help starts again at 1 day.
+The first retry is due the day after you see the code. Each due retry that you solve without help moves the next one
+to 3, then 7, then 21 days. Needing help starts again at 1 day. The home page lists what is due, and **History** shows
+your weakest patterns.
 
-## Generated code runs on your computer
+## Change the model
 
-The app runs code written by the model, in a separate process with a time limit, a memory limit and a temporary folder.
-**This is not a security sandbox:** the code has the same access to your files and network as you do. The memory limit
-is strict on Linux. On macOS and Windows it uses other methods that have not been tested on those systems yet.
+Press the model name at the top right to choose any model installed in Ollama. To add one, go online and run, for
+example:
+
+```bash
+ollama pull qwen3.5:4b
+```
+
+"Let the model think before it plans" can give better solutions, but takes much longer. Ollama's cloud models are not
+listed, because they need the internet.
+
+## Check that it works offline
+
+1. Do the setup and start the app once.
+2. Turn off Wi-Fi and unplug any network cable.
+3. Stop the app and Ollama, then start both again.
+4. Reload the page. It should look the same, with your model's name at the top right.
+5. Paste a problem you have not used before, and wait for step 1 and the test result.
+6. Go to step 9, write a solution and press **Run tests**.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "Ollama is not running" | Open the Ollama app, or run `ollama serve` in a terminal |
+| "The model ... is not installed" | Go online and run the `ollama pull` command shown, or choose another model |
+| "Port 8765 is already in use" | The app is probably already running. Open http://127.0.0.1:8765, or start with `--port 8766` |
+| Not enough memory | Close other apps or choose a smaller model |
+| Very slow | Choose a smaller model and turn off thinking. `ollama ps` shows whether the GPU is used |
+| Often "Unverified" | Paste the full problem with examples, press **Prepare again**, turn on thinking, or use a larger model |
+| `Permission denied` on `./setup.sh` | Run `chmod +x setup.sh start.sh` |
+| Setup fails with an `ensurepip` or `venv` error on Ubuntu or Debian | Run `sudo apt install python3-venv`, delete `.venv`, then run setup again |
+
+## Safety and privacy
+
+The app runs code written by the model, and your own code from step 9. Each run uses a separate process with a time
+limit, a memory limit and a temporary folder. **This is not a full security sandbox:** the code can reach your files
+and network with your permissions. The memory limit is strict on Linux. macOS and Windows use other methods, which have
+not been tested on those systems yet.
+
+The server listens on 127.0.0.1 only and refuses requests from other websites. The app sends nothing to the internet.
+
+Lessons, notes and results are in `data/tutor.db`. Copy that file while the app is stopped to back it up. To remove
+everything, delete this folder, and run `ollama rm` with the model's name.
 
 ## Tests
+
+The tests use a fake Ollama, so they need no model.
 
 ```bash
 .venv/bin/pip install -r requirements-dev.txt
@@ -55,4 +153,13 @@ is strict on Linux. On macOS and Windows it uses other methods that have not bee
 .venv/bin/python -m pytest
 ```
 
-The tests use a fake Ollama, so they need no model.
+On Windows, use `.venv\Scripts\` in place of `.venv/bin/`.
+
+| File | Contents |
+|---|---|
+| `dsa_tutor/plan.py` | Prompts for the plan, validation and retries |
+| `dsa_tutor/verify.py` | Tests of the solutions, and of your own code |
+| `dsa_tutor/runner.py`, `harness.py` | Running and tracing code in a separate process |
+| `dsa_tutor/lessons.py` | The text and prompts of each step |
+| `dsa_tutor/progress.py` | Results, retry dates and pattern names |
+| `dsa_tutor/main.py`, `ollama.py`, `db.py` | The server, the Ollama client and the database |
