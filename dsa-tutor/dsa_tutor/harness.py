@@ -224,6 +224,16 @@ class Tracer:
         return self
 
 
+def explain(exc):
+    """The error, with the line of the solution where it happened."""
+    line, trace = None, exc.__traceback__
+    while trace:
+        if trace.tb_frame.f_code.co_filename == FILENAME:
+            line = trace.tb_lineno
+        trace = trace.tb_next
+    return f"{type(exc).__name__}: {exc}"[:500] + (f" (line {line})" if line else "")
+
+
 def run(job, args):
     ns = {"__name__": "solution"}
     kinds = [*job["param_kinds"], job["return_kind"]]
@@ -243,7 +253,7 @@ def run(job, args):
             sys.settrace(None)
         result = {"ok": True, "output": jsonable(from_nodes(value, job["return_kind"]))}
     except Exception as exc:
-        result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
+        result = {"ok": False, "error": explain(exc)}
     if tracer:
         result["rows"], result["truncated"] = tracer.rows, tracer.truncated
     return result
@@ -257,10 +267,12 @@ def main():
     for args in job["cases"]:
         sys.stdout = Prints()
         try:
-            text = json.dumps(run(job, args))  # a fresh namespace each time, so cases cannot affect each other
+            result = run(job, args)  # a fresh namespace each time, so cases cannot affect each other
         except BaseException as exc:  # also SystemExit from the solution
-            text = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]})
-        out.write(text + "\n")
+            result = {"ok": False, "error": explain(exc)}
+        if printed := sys.stdout.getvalue():
+            result["printed"] = printed[:2000]
+        out.write(json.dumps(result) + "\n")
         out.flush()
 
 

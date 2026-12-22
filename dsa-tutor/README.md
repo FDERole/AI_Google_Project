@@ -3,7 +3,7 @@
 A local web app that teaches you to solve data-structure and algorithm problems, one step at a time. It uses a model
 running in [Ollama](https://ollama.com) on your computer. After setup it needs no internet.
 
-**Status: Phase 2.** Steps 1 to 8 work, and every solution is tested. Recall, history and progress come in Phase 3.
+**Status: Phase 3.** All nine steps, history and retries work. UI polish and the full README come in Phase 4.
 
 ## Set up (once, needs internet)
 
@@ -27,6 +27,17 @@ Before a lesson starts, the app runs a brute-force and an optimal solution:
 If a test fails, the model gets the failing case and up to 3 more tries. If it still fails, you see "Unverified" with
 the failing case. Passing is strong evidence, not proof: the same model writes both solutions, so paste the examples
 with the problem.
+
+## Results and retries
+
+The app decides each result from what you did:
+
+- **Solved myself:** your code passed in step 9 without help.
+- **Needed hints:** it passed after a hint, feedback on failing code, or opening steps 3 to 8 during recall.
+- **Only viewed the code:** you saw the full code and have not passed step 9 yet.
+
+The first retry is due the day after you see the code. Each due retry that you solve without help moves the next one to
+3, then 7, then 21 days. Needing help starts again at 1 day.
 
 ## Generated code runs on your computer
 

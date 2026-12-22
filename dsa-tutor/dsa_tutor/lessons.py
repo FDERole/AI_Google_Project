@@ -10,8 +10,8 @@ from .plan import STEP
 from .verify import matches
 
 TITLES = {1: "Understand", 2: "My idea", 3: "Brute force", 4: "Pattern", 5: "Optimal logic",
-          6: "Dry run", 7: "Code, piece by piece", 8: "Full code"}
-LAST_STAGE = 8
+          6: "Dry run", 7: "Code, piece by piece", 8: "Full code", 9: "Recall"}
+LAST_STAGE = 9
 
 SYSTEM = """You are a patient tutor. The student is an experienced data engineer who is fluent in Python \
 but weak at data structures and algorithms. Never explain Python basics. Teach how to recognise a pattern and how \
@@ -188,6 +188,32 @@ def prompt(problem, plan, stage, request, content="", history=(), idea=None):
 
 SIMPLIFY = ("Explain this step again, more simply. Use shorter sentences, a small concrete example and an everyday "
             "comparison if it helps. Stay on this step and do not add anything from later steps.")
+
+def starter(spec):
+    kinds = {p.kind for p in spec.params} | {spec.return_kind}
+    names = [name for kind, name in (("linked_list", "ListNode"), ("tree", "TreeNode")) if kind in kinds]
+    note = f"# {' and '.join(names)} is already defined.\n" if names else ""
+    return f"{note}def {spec.function_name}({', '.join(p.name for p in spec.params)}):\n    "
+
+
+def feedback_prompt(problem, plan, code, result, idea=None):
+    """Review the user's own code. Before it passes, the model does not get the solution's code."""
+    outcome = f"{result['passed']} of {result['total']} tests passed."
+    if case := result["case"]:
+        outcome += (f"\nFirst problem: input {case['input']}, known answer {case['expected']}, "
+                    f"my code gave {case['got']}")
+    if result["status"] == "passed":
+        request = ("Give me short, honest feedback. State the time and space complexity of my code and compare it with "
+                   "the best known solution. If mine is slower, say so plainly. Name one thing done well and one "
+                   "thing to improve, if there is one.")
+    else:
+        request = ("Help me find my mistake. Point to the part of my code that causes the problem and explain why, "
+                   "using the input above. Do not write the corrected code and do not give the full solution.")
+    messages = prompt(problem, plan, 8 if result["status"] == "passed" else 6, "", idea=idea)
+    messages[-1]["content"] = (f"I rewrote the solution from memory:\n{fence(code)}\n"
+                               f"Test results: {outcome}\n\n{request}")
+    return messages
+
 
 CRITIQUE = """My idea for solving the problem:
 <idea>

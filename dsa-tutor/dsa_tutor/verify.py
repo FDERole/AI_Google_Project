@@ -120,6 +120,7 @@ def verify(spec, solution, tools=None):
     optimal = _run(solution.optimal.code, spec.function_name, cases, spec)
 
     failure, unclear, notes = None, None, []
+    trusted = []  # inputs with a known answer, used later to test the user's own code
     examples_passed = compared = 0
     for index, (args, b, o) in enumerate(zip(cases, brute, optimal)):
         example = spec.examples[index] if index < len(spec.examples) else None
@@ -136,6 +137,7 @@ def verify(spec, solution, tools=None):
                 if problem:
                     break
             examples_passed += problem is None
+            trusted.append({"args": args, "expected": example.expected})
         elif not o["ok"] and not b["ok"] and not o.get("timeout"):
             continue  # both reject it, so it is probably not a valid input
         elif not o["ok"]:
@@ -148,6 +150,7 @@ def verify(spec, solution, tools=None):
             problem = "The two solutions gave different answers on a test input."
         else:
             compared += example is None
+            trusted.append({"args": args, "expected": b["output"]})
             if example is not None and not matches(o["output"], example.expected, comparison):
                 example.expected_json = json.dumps(o["output"], ensure_ascii=False)
                 notes.append("The model made up an example with a wrong answer. "
@@ -178,7 +181,7 @@ def verify(spec, solution, tools=None):
     elif compared < MIN_COMPARED:
         reason = f"Only {compared} test inputs could be compared, which is too few."
     return {"status": "unverified" if reason else "passed", "reason": reason, "case": failure or unclear,
-            "failed": failure is not None, "examples": examples_passed, "compared": compared, "notes": notes}
+            "failed": failure is not None, "examples": examples_passed, "compared": compared, "notes": notes, "cases": trusted}
 
 
 def report_for_model(report):
@@ -194,3 +197,24 @@ def report_for_model(report):
     lines += [f"Your optimal code gave: {case['optimal']}", f"Your brute-force code gave: {case['brute_force']}",
               "Find out which code is wrong by working through this input, then correct it."]
     return "\n".join(lines)
+
+
+def grade(spec, cases, code):
+    """Test the user's own code on inputs with a known answer."""
+    results = _run(code, spec.function_name, [c["args"] for c in cases], spec)
+    passed, first = 0, None
+    for case, result in zip(cases, results):
+        if result["ok"] and matches(result["output"], case["expected"], spec.comparison):
+            passed += 1
+            continue
+        # With several right answers, a different answer is not a mistake. An error always is.
+        wrong = not result["ok"] or spec.comparison != "any_valid"
+        if first is None or (wrong and not first["wrong"]):
+            first = {"wrong": wrong, "input": {p.name: a for p, a in zip(spec.params, case["args"])},
+                     "expected": json.dumps(case["expected"], ensure_ascii=False), "got": _describe(result),
+                     "printed": result.get("printed")}
+    if first is None:
+        status = "passed" if cases else "unclear"
+    else:
+        status = "failed" if first["wrong"] else "unclear"
+    return {"status": status, "passed": passed, "total": len(cases), "case": first}

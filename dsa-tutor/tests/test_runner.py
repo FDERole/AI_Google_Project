@@ -14,11 +14,11 @@ def run(code, *args, **options):
 
 
 def test_returns_the_output():
-    assert run("def f(a, b):\n    print('noise')\n    return a + b\n", 2, 3) == {"ok": True, "output": 5}
+    assert run("def f(a, b):\n    print('noise')\n    return a + b\n", 2, 3) == {"ok": True, "output": 5, "printed": "noise\n"}
 
 
 def test_errors_are_reported():
-    assert run("def f():\n    return 1 / 0\n") == {"ok": False, "error": "ZeroDivisionError: division by zero"}
+    assert run("def f():\n    return 1 / 0\n") == {"ok": False, "error": "ZeroDivisionError: division by zero (line 2)"}
     assert "SystemExit" in run("def f():\n    raise SystemExit(3)\n")["error"]
     assert "crashed" in run("import os\ndef f():\n    os._exit(4)\n")["error"]
     assert "not a plain value" in run("def f():\n    return object()\n")["error"]

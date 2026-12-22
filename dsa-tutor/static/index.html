@@ -13,6 +13,7 @@
 <body>
 <header class="top">
   <a class="brand" href="#/"><img src="/static/icon.svg" alt="" width="24" height="24">DSA Tutor</a>
+  <a class="nav" href="#/history">History</a>
   <button id="model-button" class="quiet" title="Open settings"></button>
   <button id="theme-button" class="quiet"></button>
 </header>
@@ -29,10 +30,32 @@
       <button class="primary" type="submit">Start lesson</button>
     </form>
   </section>
-  <section id="recent" hidden>
-    <h2>Your problems</h2>
-    <ul id="recent-list"></ul>
+  <section id="due" hidden>
+    <h2>Retry today</h2>
+    <p class="muted">Solve these again from memory. The pattern is not shown, so that you can recognise it yourself.</p>
+    <ul id="due-list" class="rows"></ul>
   </section>
+  <section id="recent" hidden>
+    <h2>Recent problems</h2>
+    <ul id="recent-list" class="rows"></ul>
+  </section>
+</main>
+
+<main id="history" hidden>
+  <h1>History</h1>
+  <section id="weakest" hidden>
+    <h2>Weakest patterns</h2>
+    <div class="table" tabindex="0"><table>
+      <thead><tr><th>Pattern</th><th>Solved myself</th><th>Needed hints</th><th>Only viewed the code</th></tr></thead>
+      <tbody id="weakest-rows"></tbody>
+    </table></div>
+  </section>
+  <form id="filters" role="search">
+    <div><label for="search">Search titles, problem text and notes</label><input id="search" type="search"></div>
+    <div><label for="pattern">Pattern</label><select id="pattern"></select></div>
+  </form>
+  <p id="history-empty" class="muted" hidden></p>
+  <ul id="history-list" class="rows"></ul>
 </main>
 
 <main id="lesson" hidden>
@@ -40,6 +63,9 @@
     <h1 id="problem-title"></h1>
     <div id="verification"></div>
     <div id="problem-text"></div>
+    <label for="notes">My notes</label>
+    <textarea id="notes" rows="5" maxlength="20000"></textarea>
+    <p id="notes-status" class="muted" role="status"></p>
   </aside>
   <article>
     <div id="planning" hidden></div>
@@ -47,6 +73,21 @@
       <h2 id="stage-title" tabindex="-1"></h2>
       <div id="code-check"></div>
       <div id="content" class="prose"></div>
+      <div id="recall" hidden>
+        <p id="recall-intro"></p>
+        <ol id="hints"></ol>
+        <label for="editor">Your solution</label>
+        <div class="editor"><pre aria-hidden="true"><code id="editor-colours"></code></pre>
+          <textarea id="editor" rows="16" maxlength="20000" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-describedby="editor-help"></textarea></div>
+        <p id="editor-help" class="muted">Ctrl+Enter runs your code. Press Escape, then Tab, to leave the editor.</p>
+        <div class="actions">
+          <button id="run" class="primary">Run tests</button>
+          <button id="hint">Give me a hint</button>
+          <button id="feedback">Get feedback</button>
+          <button id="restart">Start again</button>
+        </div>
+        <div id="run-result" role="status"></div>
+      </div>
       <div id="thread"></div>
       <form id="ask-form">
         <label id="ask-label" for="question"></label>
@@ -55,6 +96,7 @@
       </form>
       <div class="actions">
         <button id="next" class="primary"></button>
+        <button id="back"></button>
         <button id="simplify">Explain more simply</button>
         <button id="show-code" class="quiet">Show full code now</button>
       </div>

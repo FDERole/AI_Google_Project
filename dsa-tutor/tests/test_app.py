@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from dsa_tutor.db import Database
+from dsa_tutor.db import ADDED, Database
 from dsa_tutor.main import create_app
 from dsa_tutor.ollama import Ollama
 from fakes import OPTIMAL, STATEMENT, FakeOllama, solution
@@ -167,11 +167,18 @@ def test_lessons_from_phase_one_are_kept_but_unverified(tmp_path, fake):
     with client:
         pid = start(client)["id"]
     with sqlite3.connect(db.path) as con:
-        con.execute("ALTER TABLE problems DROP COLUMN report")
+        con.execute("UPDATE problems SET max_stage = 8")
+        for column in ADDED:
+            con.execute(f"ALTER TABLE problems DROP COLUMN {column}")
     Database(db.path)
     client, _ = app_with(tmp_path, fake)
     with client:
-        check = client.get(f"/api/problems/{pid}").json()["verification"]
+        problem = client.get(f"/api/problems/{pid}").json()
+        assert problem["outcome"] == "viewed" and problem["due_on"] and problem["notes"] == ""
+        assert client.get("/api/problems").json()[0]["pattern"] == "Sliding window"
+        ran = client.post(f"/api/problems/{pid}/recall/run", json={"code": OPTIMAL}).json()
+        assert ran["result"]["status"] == "passed" and ran["result"]["total"] >= 4  # tests are made on demand
+        check = problem["verification"]
     assert check["status"] == "unverified" and "before the app could run tests" in check["reason"]
 
 

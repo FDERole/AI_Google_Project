@@ -18,6 +18,12 @@ CREATE TABLE IF NOT EXISTS problems (
     plan TEXT,                                    -- validated Plan as JSON
     trace TEXT,                                   -- result of tracing the optimal code
     report TEXT,                                  -- test report from verify.py
+    pattern TEXT,                                 -- name given by the model
+    notes TEXT NOT NULL DEFAULT '',               -- the user's own notes
+    recall TEXT,                                  -- state of step 9 as JSON
+    outcome TEXT,                                 -- viewed | hints | myself
+    review_level INTEGER NOT NULL DEFAULT 0,      -- how many retries were passed in a row
+    due_on TEXT,                                  -- date of the next retry
     model TEXT,
     current_stage INTEGER NOT NULL DEFAULT 1,     -- where the user is
     max_stage INTEGER NOT NULL DEFAULT 1,         -- furthest step unlocked one by one
@@ -43,16 +49,33 @@ CREATE TABLE IF NOT EXISTS messages (
 """
 
 
+# Columns added after phase 1, for databases made by an earlier version.
+ADDED = {"report": "TEXT", "pattern": "TEXT", "notes": "TEXT NOT NULL DEFAULT ''", "recall": "TEXT",
+         "outcome": "TEXT", "review_level": "INTEGER NOT NULL DEFAULT 0", "due_on": "TEXT"}
+JSON_FIELDS = ("plan", "trace", "report", "recall")
+
+
 class Database:
     def __init__(self, path=DEFAULT_PATH):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as con:
             con.executescript(SCHEMA)
-            if "report" not in {row["name"] for row in con.execute("PRAGMA table_info(problems)")}:
-                con.execute("ALTER TABLE problems ADD COLUMN report TEXT")  # made by phase 1
+            self._upgrade(con)
         if os.name == "posix":
             self.path.chmod(0o600)
+
+    @staticmethod
+    def _upgrade(con):
+        existing = {row["name"] for row in con.execute("PRAGMA table_info(problems)")}
+        missing = [name for name in ADDED if name not in existing]
+        for name in missing:
+            con.execute(f"ALTER TABLE problems ADD COLUMN {name} {ADDED[name]}")
+        if "outcome" in missing:
+            con.execute("UPDATE problems SET pattern = json_extract(plan, '$.solution.pattern.name') "
+                        "WHERE plan IS NOT NULL")
+            con.execute("UPDATE problems SET outcome = 'viewed', due_on = date('now', 'localtime', '+1 day') "
+                        "WHERE status = 'ready' AND (max_stage >= 8 OR code_unlocked)")
 
     @contextmanager
     def _connect(self):
@@ -88,18 +111,22 @@ class Database:
         if row is None:
             return None
         problem = dict(row)
-        for key in ("plan", "trace", "report"):
+        for key in JSON_FIELDS:
             problem[key] = json.loads(problem[key]) if problem[key] else None
         return problem
 
-    def list_problems(self):
+    def list_problems(self, search=""):
+        """Newest first. The search looks at the title, the problem text and the notes."""
+        words = [w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") for w in search.split()]
+        where = " AND ".join([r"(title || ' ' || statement || ' ' || notes) LIKE ? ESCAPE '\'"] * len(words)) or "1"
         with self._connect() as con:
             return [dict(r) for r in con.execute(
-                "SELECT id, title, status, current_stage, max_stage, code_unlocked, updated_at "
-                "FROM problems ORDER BY updated_at DESC, id DESC")]
+                "SELECT id, title, status, pattern, notes, outcome, review_level, due_on, current_stage, max_stage, "
+                f"code_unlocked, updated_at FROM problems WHERE {where} ORDER BY updated_at DESC, id DESC",
+                [f"%{w}%" for w in words])]
 
     def update_problem(self, problem_id, **fields):
-        for key in ("plan", "trace", "report"):
+        for key in JSON_FIELDS:
             if fields.get(key) is not None:
                 fields[key] = json.dumps(fields[key])
         sets = ", ".join(f"{key} = ?" for key in fields)  # keys come from our own code only
@@ -116,7 +143,7 @@ class Database:
         with self._connect() as con:
             con.execute("DELETE FROM stages WHERE problem_id = ?", (problem_id,))
             con.execute("DELETE FROM messages WHERE problem_id = ?", (problem_id,))
-            con.execute("UPDATE problems SET status = 'planning', error = NULL, plan = NULL, trace = NULL, report = NULL, "
+            con.execute("UPDATE problems SET status = 'planning', error = NULL, plan = NULL, trace = NULL, report = NULL, recall = NULL, "
                         "current_stage = 1, max_stage = 1, code_unlocked = 0 WHERE id = ?", (problem_id,))
 
     def fail_interrupted(self):
@@ -141,6 +168,10 @@ class Database:
             return [dict(r) for r in con.execute(
                 "SELECT kind, question, answer FROM messages WHERE problem_id = ? AND stage = ? ORDER BY id",
                 (problem_id, stage))]
+
+    def clear_messages(self, problem_id, stage):
+        with self._connect() as con:
+            con.execute("DELETE FROM messages WHERE problem_id = ? AND stage = ?", (problem_id, stage))
 
     def add_message(self, problem_id, stage, kind, question, answer):
         with self._connect() as con:

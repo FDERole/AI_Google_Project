@@ -1,6 +1,6 @@
 "use strict";
 
-const STEPS = ["Understand", "My idea", "Brute force", "Pattern", "Optimal logic", "Dry run", "Code, piece by piece", "Full code"];
+const STEPS = ["Understand", "My idea", "Brute force", "Pattern", "Optimal logic", "Dry run", "Code pieces", "Full code", "Recall"];
 const $ = (id) => document.getElementById(id);
 
 let problem = null;    // the open problem
@@ -138,30 +138,93 @@ function themeLabel() {
 
 // ---------- home ----------
 
+const OUTCOMES = { myself: "Solved myself", hints: "Needed hints", viewed: "Only viewed the code" };
+
+function showOnly(name) {
+  for (const id of ["home", "history", "lesson"]) $(id).hidden = id !== name;
+  if (name !== "lesson") $("steps").hidden = true;
+}
+
+function when(date) {
+  // Compare calendar days, not hours.
+  const [y, m, d] = date.split("-").map(Number), now = new Date();
+  const days = Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5);
+  return days <= 0 ? "Retry due" : days === 1 ? "Retry tomorrow" : `Retry in ${days} days`;
+}
+
+function problemRow(p, refresh) {
+  const item = element("li");
+  const main = element("div");
+  const link = element("a", p.title);
+  link.href = `#/problem/${p.id}`;
+  const facts = [];
+  if (p.status !== "ready") facts.push(p.status === "planning" ? "Preparing" : "Could not prepare");
+  else facts.push(OUTCOMES[p.outcome] || `Step ${p.current_stage}: ${STEPS[p.current_stage - 1]}`);
+  if (p.pattern) facts.push(p.pattern);
+  if (p.due_on) facts.push(when(p.due_on));
+  else if (p.outcome) facts.push("All retries done");
+  main.append(link, element("p", facts.join(", "), "muted"));
+  const remove = element("button", "Delete", "quiet");
+  remove.setAttribute("aria-label", `Delete ${p.title}`);
+  remove.onclick = () => {
+    if (confirm(`Delete "${p.title}", its lesson and your notes?`)) attempt(async () => { await call(`/problems/${p.id}`, { method: "DELETE" }); await refresh(); });
+  };
+  item.append(main, remove);
+  return item;
+}
+
 async function showHome() {
-  $("home").hidden = false;
-  $("lesson").hidden = $("steps").hidden = true;
+  const mine = view;
+  showOnly("home");
   document.title = "DSA Tutor";
-  const problems = await getJson("/problems");
-  $("recent").hidden = !problems.length;
-  $("recent-list").replaceChildren(...problems.map((p) => {
-    const item = document.createElement("li");
-    const link = document.createElement("a");
-    link.href = `#/problem/${p.id}`;
-    link.textContent = p.title;
-    const where = document.createElement("span");
-    where.className = "muted";
-    where.textContent = p.status === "ready" ? `Step ${p.current_stage}: ${STEPS[p.current_stage - 1]}` : p.status === "planning" ? "Preparing" : "Could not prepare";
-    const remove = document.createElement("button");
-    remove.className = "quiet";
-    remove.textContent = "Delete";
-    remove.setAttribute("aria-label", `Delete ${p.title}`);
-    remove.onclick = () => {
-      if (confirm(`Delete "${p.title}" and its lesson?`)) attempt(async () => { await call(`/problems/${p.id}`, { method: "DELETE" }); await showHome(); });
-    };
-    item.append(link, where, remove);
+  const [problems, progress] = await Promise.all([getJson("/problems"), getJson("/progress")]);
+  if (mine !== view) return;
+  $("due").hidden = !progress.due.length;
+  $("due-list").replaceChildren(...progress.due.map((d) => {
+    const item = element("li");
+    const main = element("div");
+    main.append(element("strong", d.title), element("p", d.days_late ? `${plural(d.days_late, "day")} late` : "Due today", "muted"));
+    const start = element("button", "Start retry");
+    start.setAttribute("aria-label", `Start retry of ${d.title}`);
+    start.onclick = () => attempt(async () => {
+      await call(`/problems/${d.id}/recall/start`, { method: "POST" });
+      location.hash = `#/problem/${d.id}`;
+    });
+    item.append(main, start);
     return item;
   }));
+  // A due problem's pattern would give the answer away on this page.
+  const dueIds = new Set(progress.due.map((d) => d.id));
+  $("recent").hidden = !problems.length;
+  $("recent-list").replaceChildren(...problems.slice(0, 5).map((p) => problemRow(dueIds.has(p.id) ? { ...p, pattern: null } : p, showHome)));
+}
+
+async function showHistory() {
+  const mine = view;
+  showOnly("history");
+  document.title = "History | DSA Tutor";
+  const progress = await getJson("/progress");
+  if (mine !== view) return;
+  const chosen = $("pattern").value;
+  $("pattern").replaceChildren(new Option("All patterns", ""), ...progress.patterns.map((p) => new Option(p, p, false, p === chosen)));
+  $("weakest").hidden = !progress.weakest.length;
+  $("weakest-rows").replaceChildren(...progress.weakest.slice(0, 5).map((g) => {
+    const row = element("tr");
+    row.append(element("td", g.pattern), element("td", `${g.myself} of ${g.total}`), element("td", String(g.hints)), element("td", String(g.viewed)));
+    return row;
+  }));
+  await filterHistory();
+}
+
+let searchNumber = 0;
+async function filterHistory() {
+  const mine = view, number = ++searchNumber;
+  const query = new URLSearchParams({ search: $("search").value, pattern: $("pattern").value });
+  const problems = await getJson(`/problems?${query}`);
+  if (mine !== view || number !== searchNumber) return;
+  $("history-list").replaceChildren(...problems.map((p) => problemRow(p, showHistory)));
+  $("history-empty").hidden = problems.length > 0;
+  $("history-empty").textContent = $("search").value || $("pattern").value ? "No problem matches. Change the search or the pattern." : "No problems yet. Paste one on the home page to start.";
 }
 
 // ---------- lesson ----------
@@ -171,7 +234,7 @@ function drawSteps() {
   nav.hidden = false;
   nav.replaceChildren(...STEPS.map((name, index) => {
     const number = index + 1;
-    const open = problem.status === "ready" && (number <= problem.max_stage || (number === 8 && problem.code_unlocked));
+    const open = problem.status === "ready" && (number <= problem.max_stage || (number >= 8 && (problem.code_unlocked || problem.max_stage === 8)));
     const button = document.createElement("button");
     button.innerHTML = `<i></i><span>${number}. ${name}</span>`;
     button.disabled = !open;
@@ -189,6 +252,8 @@ function drawProblem() {
   $("problem-title").textContent = problem.title;
   document.title = `${problem.title} | DSA Tutor`;
   $("problem-text").textContent = problem.statement;
+  if (!notesDirty) $("notes").value = problem.notes;
+  $("notes-status").textContent = "";
   $("verification").replaceChildren(...(problem.verification ? [verificationBox()] : []));
 }
 
@@ -197,6 +262,12 @@ function element(tag, text, className) {
   if (text) node.textContent = text;
   if (className) node.className = className;
   return node;
+}
+
+function factList(rows) {
+  const list = element("dl");
+  for (const [name, value] of rows) list.append(element("dt", name), element("dd", value));
+  return list;
 }
 
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -209,13 +280,9 @@ function verificationBox() {
   if (v.reason) box.append(element("p", v.reason));
   if (passed) box.append(element("p", ran));
   if (v.case) {
-    const list = element("dl");
-    const row = (name, value) => { if (value !== null) list.append(element("dt", name), element("dd", value)); };
-    for (const [name, value] of Object.entries(v.case.input)) row(name, JSON.stringify(value));
-    row("Correct answer", v.case.expected);
-    row("Optimal solution", v.case.optimal);
-    row("Brute force", v.case.brute_force);
-    box.append(list);
+    const rows = Object.entries(v.case.input).map(([name, value]) => [name, JSON.stringify(value)]);
+    if (v.case.expected !== null) rows.push(["Correct answer", v.case.expected]);
+    box.append(factList([...rows, ["Optimal solution", v.case.optimal], ["Brute force", v.case.brute_force]]));
   }
   for (const note of v.notes) box.append(element("p", note));
   if (!passed) {
@@ -239,10 +306,9 @@ async function prepareAgain(id) {
 
 async function showProblem(id) {
   const mine = view;
-  $("home").hidden = true;
   problem = await getJson(`/problems/${id}`);
   if (mine !== view) return;
-  $("lesson").hidden = false;
+  showOnly("lesson");
   drawProblem();
   stage = problem.current_stage;
   drawSteps();
@@ -305,14 +371,24 @@ async function showStage() {
   $("ask-form").reset();
   $("ask-label").textContent = stage === 2 ? "How would you solve it?" : "Ask a question about this step";
   $("ask-button").textContent = stage === 2 ? "Review my idea" : "Ask";
-  const ahead = problem.max_stage;
-  $("next").hidden = stage === 8 && ahead === 8;
-  $("next").textContent = stage === 8 ? `Go back to step ${ahead}` : "Next";
-  $("show-code").hidden = stage === 8;
+  const jumped = stage === 8 && problem.max_stage < 8;  // came here with "Show full code now"
+  $("back").hidden = !jumped;
+  $("back").textContent = `Go back to step ${problem.max_stage}`;
+  $("next").textContent = stage === 8 ? "Write it from memory" : "Next";
+  $("show-code").hidden = stage >= 8;
+  $("simplify").hidden = $("ask-form").hidden = $("content").hidden = stage === 9;
+  $("recall").hidden = stage !== 9;
   setBusy(true);
   scrollTo(0, 0);
   $("stage-title").focus({ preventScroll: true });
 
+  if (stage === 9) {
+    const state = await getJson(`/problems/${problem.id}/recall`);
+    if (mine !== view) return;
+    setBusy(false);
+    drawRecall(state, true);
+    return;
+  }
   const saved = await getJson(`/problems/${problem.id}/stages/${stage}`);
   if (mine !== view) return;
   if (saved.content) $("content").innerHTML = renderMarkdown(saved.content);
@@ -352,6 +428,158 @@ async function followUp(path, question, body) {
   } finally { if (mine === view) setBusy(false); }
 }
 
+// ---------- step 9: recall ----------
+
+let recall = null, draftDirty = false, draftTimer = 0;
+
+function drawRecall(state, first) {
+  recall = state;
+  if (first) { $("editor").value = state.code; colourEditor(); state.messages.forEach((m) => addMessage(m.question, m.answer)); }
+  $("recall-intro").textContent = state.active
+    ? "The solution is hidden. Rewrite it from memory, then run the tests. Hints, feedback on failing code, and opening steps 3 to 8 all count as needing hints."
+    : "You finished this one. Start again to practise with an empty editor.";
+  $("hints").replaceChildren(...state.hints.map((h) => element("li", h)));
+  $("hint").disabled = !state.more_hints || !state.active;
+  $("restart").hidden = !state.result && state.active;
+  $("feedback").disabled = !state.result || Boolean(state.result.error);
+  $("next").textContent = state.active ? "Skip for now" : "Finish";
+  drawResult(state);
+}
+
+function drawResult({ result, active, outcome, due_on }) {
+  if (!result) return $("run-result").replaceChildren();
+  const box = element("div", "", result.status === "passed" ? "passed" : "warning");
+  const title = { passed: "All tests passed", failed: "Not right yet", unclear: "The app cannot judge this" }[result.status];
+  box.append(element("strong", title));
+  if (result.error) box.append(element("p", result.error));
+  else box.append(element("p", `${result.passed} of ${plural(result.total, "test")} passed.`));
+  if (result.case) {
+    const rows = Object.entries(result.case.input).map(([name, value]) => [name, JSON.stringify(value)]);
+    rows.push(["Known answer", result.case.expected], ["Your answer", result.case.got]);
+    if (result.case.printed) rows.push(["Printed", result.case.printed]);
+    box.append(factList(rows));
+  }
+  if (result.status === "unclear" && active) {
+    box.append(element("p", "This problem can have several right answers, or there was no trusted answer to compare with. Check it yourself."));
+    const accept = element("button", "My answer is right");
+    accept.onclick = () => attempt(async () => drawRecall(await getJson(`/problems/${problem.id}/recall/accept`, { method: "POST" })));
+    box.append(accept);
+  }
+  if (!active) box.append(element("p", `Saved as "${OUTCOMES[outcome]}". ${due_on ? when(due_on) + "." : "All retries are done."}`));
+  $("run-result").replaceChildren(box);
+}
+
+function colourEditor() {
+  // The final newline keeps the coloured layer as tall as the text.
+  $("editor-colours").innerHTML = highlightPython($("editor").value) + "\n";
+  const layer = $("editor-colours").parentElement;
+  layer.scrollTop = $("editor").scrollTop;
+  layer.scrollLeft = $("editor").scrollLeft;
+}
+
+async function saveDraft() {
+  clearTimeout(draftTimer);
+  if (!draftDirty) return;
+  draftDirty = false;
+  await call(`/problems/${problem.id}/recall/draft`, { method: "PUT", body: { code: $("editor").value } });
+}
+
+$("editor").oninput = () => {
+  colourEditor();
+  draftDirty = true;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => attempt(saveDraft), 800);
+};
+$("editor").onscroll = colourEditor;
+
+// insertText keeps the browser's undo history working.
+const insert = (text) => document.execCommand("insertText", false, text);
+let tabLeaves = false;
+$("editor").onkeydown = (event) => {
+  const editor = $("editor"), { selectionStart: start, selectionEnd: end, value } = editor;
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  if (event.key === "Escape") { tabLeaves = true; return; }
+  if (event.key === "Tab" && !tabLeaves) {
+    event.preventDefault();
+    if (event.shiftKey || value.slice(start, end).includes("\n")) {
+      const block = value.slice(lineStart, end);
+      const changed = event.shiftKey ? block.replace(/^ {1,4}/gm, "") : block.replace(/^(?=.)/gm, "    ");
+      if (changed === block) return;
+      editor.setSelectionRange(lineStart, end);
+      if (changed) insert(changed); else document.execCommand("delete");
+      const newEnd = lineStart + changed.length;
+      editor.setSelectionRange(start === end ? newEnd : lineStart, newEnd);
+    } else insert(" ".repeat(4 - ((start - lineStart) % 4)));
+  } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    $("run").click();
+  } else if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    const line = value.slice(lineStart, start);
+    insert("\n" + line.match(/^ */)[0] + (/:\s*(#.*)?$/.test(line) ? "    " : ""));
+  }
+  if (event.key !== "Shift") tabLeaves = false;
+};
+
+$("run").onclick = () => attempt(async () => {
+  const mine = view;
+  clearTimeout(draftTimer);
+  draftDirty = false;
+  $("run").disabled = true;
+  $("run-result").innerHTML = '<p class="working">Running</p>';
+  try {
+    const state = await getJson(`/problems/${problem.id}/recall/run`, { method: "POST", body: { code: $("editor").value } });
+    if (mine === view) drawRecall(state);
+  } catch (error) { $("run-result").replaceChildren(); throw error; } finally { $("run").disabled = false; }
+});
+
+$("hint").onclick = () => attempt(async () => drawRecall(await getJson(`/problems/${problem.id}/recall/hint`, { method: "POST" })));
+
+$("feedback").onclick = async () => {
+  $("feedback").disabled = true;
+  await followUp("/recall/feedback", "Feedback on my code");
+  $("feedback").disabled = false;
+};
+
+$("restart").onclick = () => attempt(async () => {
+  if (!confirm("Clear the editor and start again?")) return;
+  clearTimeout(draftTimer);
+  draftDirty = false;
+  request?.abort();
+  $("thread").replaceChildren();
+  drawRecall(await getJson(`/problems/${problem.id}/recall/start`, { method: "POST" }), true);
+  $("editor").focus();
+});
+
+// ---------- notes ----------
+
+let notesDirty = false, notesTimer = 0;
+
+async function saveNotes() {
+  clearTimeout(notesTimer);
+  if (!notesDirty) return;
+  notesDirty = false;
+  try {
+    await call(`/problems/${problem.id}/notes`, { method: "PUT", body: { notes: $("notes").value } });
+    $("notes-status").textContent = "Saved";
+  } catch (error) {
+    notesDirty = true;
+    $("notes-status").textContent = "Not saved. " + error.message;
+  }
+}
+
+$("notes").oninput = () => {
+  notesDirty = true;
+  $("notes-status").textContent = "";
+  clearTimeout(notesTimer);
+  notesTimer = setTimeout(saveNotes, 800);
+};
+
+$("filters").onsubmit = (event) => event.preventDefault();
+let filterTimer = 0;
+$("search").oninput = () => { clearTimeout(filterTimer); filterTimer = setTimeout(() => attempt(filterHistory), 200); };
+$("pattern").onchange = () => attempt(filterHistory);
+
 // ---------- events ----------
 
 $("new-form").onsubmit = (event) => {
@@ -380,8 +608,13 @@ $("question").onkeydown = (event) => {
 $("simplify").onclick = () => followUp(`/stages/${stage}/simplify`, "Explain more simply");
 
 $("next").onclick = () => attempt(async () => {
-  const [path, target] = stage === 8 ? ["goto", problem.max_stage] : ["next", stage];
-  problem = await getJson(`/problems/${problem.id}/${path}`, { method: "POST", body: { stage: target } });
+  if (stage === 9) { await saveDraft(); location.hash = "#/"; return; }
+  problem = await getJson(`/problems/${problem.id}/next`, { method: "POST", body: { stage } });
+  await showStage();
+});
+
+$("back").onclick = () => attempt(async () => {
+  problem = await getJson(`/problems/${problem.id}/goto`, { method: "POST", body: { stage: problem.max_stage } });
   await showStage();
 });
 
@@ -410,13 +643,23 @@ document.addEventListener("click", async (event) => {
   setTimeout(() => { button.textContent = "Copy"; }, 1500);
 });
 
-function route() {
+async function route() {
+  // Save before `problem` changes. Errors must not block the navigation.
+  if (problem) { await saveNotes(); await saveDraft().catch(() => {}); }
+  notesDirty = false;
   view++;
   request?.abort();
   const match = location.hash.match(/^#\/problem\/(\d+)$/);
-  return attempt(() => (match ? showProblem(match[1]) : showHome()));
+  return attempt(() => (match ? showProblem(match[1]) : location.hash === "#/history" ? showHistory() : showHome()));
 }
 
 window.addEventListener("hashchange", route);
+// Closing the page: keepalive lets the last save finish.
+window.addEventListener("pagehide", () => {
+  if (!problem) return;
+  const put = (path, body) => fetch(`/api/problems/${problem.id}/${path}`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (notesDirty) put("notes", { notes: $("notes").value });
+  if (draftDirty) put("recall/draft", { code: $("editor").value });
+});
 themeLabel();
 route().then(checkStatus);

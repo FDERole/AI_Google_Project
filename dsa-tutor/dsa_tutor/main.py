@@ -3,6 +3,7 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
+from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -11,10 +12,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import hardware, lessons
+from . import progress as rules
 from .db import Database
 from .ollama import Ollama, OllamaError, model_missing
-from .plan import Plan, PlanError, make_plan
+from .plan import Plan, PlanError, check_code, make_plan
 from .runner import run_code
+from .verify import grade, verify
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 PORT = 8765
@@ -33,6 +36,14 @@ class Question(BaseModel):
     text: str = Field(min_length=1, max_length=4_000)
 
 
+class Code(BaseModel):
+    code: str = Field(max_length=20_000)
+
+
+class Notes(BaseModel):
+    notes: str = Field(max_length=20_000)
+
+
 class Settings(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=200)
     thinking: bool | None = None
@@ -42,7 +53,7 @@ def short_title(statement):
     return next((line.strip() for line in statement.splitlines() if line.strip()), "Untitled")[:80]
 
 
-def create_app(database=None, ollama=None):
+def create_app(database=None, ollama=None, today=date.today):
     db = database or Database()
     llm = ollama or Ollama()
     tasks, progress = {}, {}
@@ -106,7 +117,8 @@ def create_app(database=None, ollama=None):
         return problem
 
     def can_see(problem, stage):
-        return stage <= problem["max_stage"] or (stage == 8 and problem["code_unlocked"])
+        return (stage <= problem["max_stage"] or (stage >= 8 and problem["code_unlocked"])
+                or (stage == 9 and problem["max_stage"] == 8))
 
     def open_stage(problem_id, stage):
         problem = load(problem_id)
@@ -116,6 +128,37 @@ def create_app(database=None, ollama=None):
             raise HTTPException(403, "Finish the earlier steps first.")
         return problem, Plan.model_validate(problem["plan"])
 
+    def enter(problem, stage, **changes):
+        """Move to a step, and keep the result and the recall state honest."""
+        recall = problem["recall"]
+        if stage == 8:
+            changes |= rules.saw_code(problem, today())
+        if stage == 9 and recall is None:
+            changes["recall"] = new_recall()
+        if 3 <= stage <= 8 and recall and recall["active"] and not recall["helped"]:
+            changes["recall"] = {**recall, "helped": True}
+        db.update_problem(problem["id"], current_stage=stage, **changes)
+
+    def new_recall():
+        return {"active": True, "code": None, "hints": 0, "helped": False, "result": None}
+
+    def open_recall(problem_id):
+        problem, plan = open_stage(problem_id, 9)
+        return problem, plan, problem["recall"] or new_recall()
+
+    def recall_view(problem_id):
+        problem, plan, recall = open_recall(problem_id)
+        steps = plan.solution.optimal.steps
+        code = recall["code"]
+        return {"code": lessons.starter(plan.spec) if code is None else code, "active": recall["active"],
+                "hints": steps[:recall["hints"]], "more_hints": recall["hints"] < len(steps),
+                "helped": recall["helped"], "result": recall["result"], "outcome": problem["outcome"],
+                "due_on": problem["due_on"], "messages": db.get_messages(problem_id, 9)}
+
+    def finish_recall(problem, recall):
+        db.update_problem(problem["id"], recall={**recall, "active": False},
+                          **rules.solved(problem, recall["helped"], today()))
+
     def last_idea(problem_id):
         ideas = [m["question"] for m in db.get_messages(problem_id, 2) if m["kind"] == "idea"]
         return ideas[-1] if ideas else None
@@ -123,7 +166,8 @@ def create_app(database=None, ollama=None):
     def public(problem):
         """What the browser may know. The plan stays on the server, so later steps cannot leak."""
         result = {key: problem[key] for key in
-                  ("id", "title", "statement", "status", "error", "current_stage", "max_stage", "model")}
+                  ("id", "title", "statement", "status", "error", "current_stage", "max_stage", "model", "notes", "outcome",
+                   "due_on")}
         result["code_unlocked"] = bool(problem["code_unlocked"])
         result["progress"] = progress.get(problem["id"])
         if problem["status"] == "ready":
@@ -164,6 +208,7 @@ def create_app(database=None, ollama=None):
                 run_code, plan.solution.optimal.code, spec.function_name, spec.examples[0].args,
                 param_kinds=[p.kind for p in spec.params], return_kind=spec.return_kind, trace=True)
             db.update_problem(problem_id, status="ready", title=spec.title[:120], plan=plan.model_dump(), trace=trace,
+                              pattern=plan.solution.pattern.name,
                               report=tests)
         except OllamaError as exc:
             db.update_problem(problem_id, status="failed", error=f"{exc.message}\n\n{exc.fix}")
@@ -210,8 +255,17 @@ def create_app(database=None, ollama=None):
     # problems
 
     @app.get("/api/problems")
-    async def list_problems():
-        return db.list_problems()
+    async def list_problems(search: str = "", pattern: str = ""):
+        rows = []
+        for problem in db.list_problems(search):
+            name = rules.visible_pattern(problem)
+            if not pattern or name == pattern:
+                rows.append({**problem, "pattern": name})  # hidden until the lesson has shown it
+        return rows
+
+    @app.get("/api/progress")
+    async def show_progress():
+        return rules.summary(db.list_problems(), today())
 
     @app.post("/api/problems", status_code=201)
     async def add_problem(new: NewProblem):
@@ -250,23 +304,101 @@ def create_app(database=None, ollama=None):
         """Unlock the step after `stage`. Repeating the same request is harmless."""
         problem, _ = open_stage(problem_id, move.stage)
         target = min(move.stage + 1, lessons.LAST_STAGE)
-        if move.stage <= problem["max_stage"]:
-            db.update_problem(problem_id, current_stage=target, max_stage=max(problem["max_stage"], target))
+        # After "Show full code now", steps 8 and 9 are open but the ones before them are not.
+        furthest = max(problem["max_stage"], target) if move.stage <= problem["max_stage"] else problem["max_stage"]
+        enter(problem, target, max_stage=furthest)
         return public(load(problem_id))
 
     @app.post("/api/problems/{problem_id}/goto")
     async def go_to(problem_id: int, move: Move):
-        open_stage(problem_id, move.stage)
-        db.update_problem(problem_id, current_stage=move.stage)
+        problem, _ = open_stage(problem_id, move.stage)
+        enter(problem, move.stage)
         return public(load(problem_id))
 
     @app.post("/api/problems/{problem_id}/show-code")
     async def show_code(problem_id: int):
-        open_stage(problem_id, 1)
-        db.update_problem(problem_id, code_unlocked=1, current_stage=8)
+        problem, _ = open_stage(problem_id, 1)
+        enter(problem, 8, code_unlocked=1)
         return public(load(problem_id))
 
+    @app.put("/api/problems/{problem_id}/notes", status_code=204)
+    async def save_notes(problem_id: int, body: Notes):
+        load(problem_id)
+        db.update_problem(problem_id, notes=body.notes)
+
+    # step 9: recall
+
+    @app.get("/api/problems/{problem_id}/recall")
+    async def get_recall(problem_id: int):
+        return recall_view(problem_id)
+
+    @app.post("/api/problems/{problem_id}/recall/start")
+    async def start_recall(problem_id: int):
+        """Start again with an empty editor, for example when a retry is due."""
+        open_recall(problem_id)
+        db.clear_messages(problem_id, 9)
+        db.update_problem(problem_id, recall=new_recall(), current_stage=9)
+        return recall_view(problem_id)
+
+    @app.put("/api/problems/{problem_id}/recall/draft", status_code=204)
+    async def save_draft(problem_id: int, body: Code):
+        _, _, recall = open_recall(problem_id)
+        db.update_problem(problem_id, recall={**recall, "code": body.code})
+
+    @app.post("/api/problems/{problem_id}/recall/hint")
+    async def hint(problem_id: int):
+        _, plan, recall = open_recall(problem_id)
+        hints = min(recall["hints"] + 1, len(plan.solution.optimal.steps))
+        db.update_problem(problem_id, recall={**recall, "hints": hints, "helped": True})
+        return recall_view(problem_id)
+
+    @app.post("/api/problems/{problem_id}/recall/run")
+    async def run_recall(problem_id: int, body: Code):
+        problem, plan, recall = open_recall(problem_id)
+        db.update_problem(problem_id, recall={**recall, "code": body.code})
+        errors = check_code("Your", body.code, plan.spec)
+        if errors:
+            result = {"status": "failed", "passed": 0, "total": 0, "case": None, "error": errors[0]}
+        else:
+            cases = problem["report"].get("cases") if problem["report"] else None
+            if cases is None:  # a lesson made before answers were stored
+                cases = (await asyncio.to_thread(verify, plan.spec, plan.solution))["cases"]
+            result = await asyncio.to_thread(grade, plan.spec, cases, body.code)
+        # Read again: a hint or a draft may have been saved while the code was running.
+        problem, _, recall = open_recall(problem_id)
+        recall = {**recall, "result": {**result, "code": body.code}}
+        if result["status"] == "passed" and recall["active"]:
+            finish_recall(problem, recall)
+        else:
+            db.update_problem(problem_id, recall=recall)
+        return recall_view(problem_id)
+
+    @app.post("/api/problems/{problem_id}/recall/accept")
+    async def accept_recall(problem_id: int):
+        """The app cannot judge the answer, so the user may do it."""
+        problem, _, recall = open_recall(problem_id)
+        if not recall["active"] or not recall["result"] or recall["result"]["status"] != "unclear":
+            raise HTTPException(409, "There is no unclear result to accept.")
+        finish_recall(problem, recall)
+        return recall_view(problem_id)
+
+    @app.post("/api/problems/{problem_id}/recall/feedback")
+    async def recall_feedback(problem_id: int):
+        problem, plan, recall = open_recall(problem_id)
+        result = recall["result"]
+        if not result or result.get("error"):
+            raise HTTPException(409, "Run your code first, and fix any syntax error.")
+        chat = await teaching_chat()
+        if result["status"] == "failed" and recall["active"]:
+            db.update_problem(problem_id, recall={**recall, "helped": True})
+        messages = lessons.feedback_prompt(problem, plan, result["code"], result, last_idea(problem_id))
+        return stream(chat(messages), lambda text: db.add_message(problem_id, 9, "feedback", "Feedback on my code", text))
+
     # lesson steps
+
+    def lesson_step(stage):
+        if stage == 9:
+            raise HTTPException(409, "Step 9 has its own hints and feedback.")
 
     @app.get("/api/problems/{problem_id}/stages/{stage}")
     async def stage_saved(problem_id: int, stage: int):
@@ -275,6 +407,7 @@ def create_app(database=None, ollama=None):
 
     @app.post("/api/problems/{problem_id}/stages/{stage}/teach")
     async def teach(problem_id: int, stage: int):
+        lesson_step(stage)
         problem, plan = open_stage(problem_id, stage)
         # Steps 2, 5, 6 and 8 come straight from the plan and need no model.
         chat = await teaching_chat() if stage in (1, 3, 4, 7) else None
@@ -282,6 +415,7 @@ def create_app(database=None, ollama=None):
                       lambda text: db.save_stage(problem_id, stage, text))
 
     async def reply(problem_id, stage, kind, shown, request):
+        lesson_step(stage)
         problem, plan = open_stage(problem_id, stage)
         chat = await teaching_chat()
         idea = last_idea(problem_id)
