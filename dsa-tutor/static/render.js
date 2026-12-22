@@ -25,7 +25,7 @@ function highlightPython(code) {
 
 function inline(text) {
   // Models sometimes write $O(n^2)$ even when asked not to.
-  text = text.replace(/\$([^$\n]{1,60})\$/g, (all, math) => (/^\\?[A-Za-z]*\(|\\/.test(math) ? math.replace(/\\(?=[A-Za-z])/g, "") : all));
+  text = text.replace(/\$([^$\n]{1,60})\$/g, (all, math) => (/^\\?[A-Za-z]*\(|\\|\^/.test(math) ? math.replace(/\\(?=[A-Za-z])/g, "") : all));
   return text.split(/(`[^`]+`)/).map((part) => {
     if (part.length > 2 && part.startsWith("`") && part.endsWith("`")) return `\u0000${escapeHtml(part.slice(1, -1))}\u0001`;
     return escapeHtml(part);

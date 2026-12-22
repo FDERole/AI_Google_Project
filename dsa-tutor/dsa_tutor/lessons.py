@@ -6,6 +6,7 @@ cannot reveal a later step by accident.
 import re
 
 from .harness import NODE_CLASSES, steps_in
+from .progress import pattern_group
 from .verify import matches
 
 TITLES = {1: "Understand", 2: "My idea", 3: "Brute force", 4: "Pattern", 5: "Optimal logic",
@@ -186,7 +187,8 @@ def prompt(problem, plan, stage, request, content="", history=(), idea=None):
 
 
 SIMPLIFY = ("Explain this step again, more simply. Use shorter sentences, a small concrete example and an everyday "
-            "comparison if it helps. Stay on this step and do not add anything from later steps.")
+            "comparison if it helps. Compare the goal, not a way to reach it. Stay on this step and do not add anything from "
+            "later steps.")
 
 def starter(spec):
     kinds = {p.kind for p in spec.params} | {spec.return_kind}
@@ -234,22 +236,36 @@ Write your idea in plain words. It does not need to be fast or complete. These q
 You will get an honest review of your idea. You can also skip this and press **Next**."""
 
 
+def name_regex(name):
+    """Matches a pattern's name, and other forms of it such as "slide the window" or "windows that slide"."""
+    words = re.findall(r"\w+", re.sub(r"\(.*?\)", "", name))
+    if len(words) < 2:
+        return rf"\b{re.escape(words[0])}\b" if words else None
+    stems = [re.escape(re.sub(r"(ing|es|s|e)$", "", w, flags=re.I) if len(w) > 4 else w) + "[a-z]{0,4}" for w in words]
+    space = r"[^\w.!?\n]{1,4}"
+    gap = rf"(?:[\s_-]*|{space}(?:\w+{space}){{1,2}})"
+    orders = [stems, stems[::-1]] if len(stems) == 2 else [stems]
+    return "|".join(r"\b" + gap.join(order) + r"\b" for order in orders)
+
+
 class Redactor:
     """Hides the pattern's name in streamed text before step 4, in case the model guesses it."""
 
     def __init__(self, plan, stage, known_text):
-        name = re.sub(r"\(.*?\)", "", plan.solution.pattern.name)
-        words = re.findall(r"\w+", name)
-        self.regex, self.buffer = None, ""
-        if stage < 4 and words:
-            regex = re.compile(r"\b" + r"[\s_-]*".join(map(re.escape, words)) + r"\b", re.I)
-            if not regex.search(known_text):  # the user or the problem already said it
-                self.regex, self.keep = regex, len(name) + 8
+        name = plan.solution.pattern.name
+        regexes = {name_regex(name), name_regex(pattern_group(name))} - {None} if stage < 4 else set()
+        # The user or the problem may already have said it.
+        regexes = sorted(r for r in regexes if not re.search(r, known_text, re.I))
+        self.regex = re.compile("|".join(regexes), re.I) if regexes else None
+        self.buffer, self.keep = "", len(name) + 60
 
     def feed(self, text):
         if not self.regex:
             return text
-        self.buffer = self.regex.sub("(see step 4)", self.buffer + text)
+        self.buffer += text
+        # A match at the very end may still grow, so it waits for more text.
+        self.buffer = self.regex.sub(
+            lambda m: m.group() if m.end() == len(m.string) else "(see step 4)", self.buffer)
         cut = max(len(self.buffer) - self.keep, 0)
         while cut > 0 and not self.buffer[cut - 1].isspace():
             cut -= 1  # never split a word

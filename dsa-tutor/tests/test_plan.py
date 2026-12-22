@@ -232,3 +232,23 @@ def test_a_repeated_mistake_gets_a_stronger_message():
 
     asyncio.run(plan.ask(chat, "p", {}, validate, lambda *_: None, "Label"))
     assert ["in a different way" in p for p in prompts] == [False, False, True, True]
+
+
+@pytest.mark.parametrize("name, leak, fine", [
+    ("Sliding Window (variable size)", "Imagine sliding a window over it.", "Close the window."),
+    ("Sliding window", "Slide the window. Windows that slide help.", "The window. Slide it."),
+    ("Hash Map Lookup", "Use a hashmap here, or hash maps.", "Map each word."),
+    ("Two pointers", "Move two moving pointers.", "Pick two numbers."),
+    ("Frequency count", "A hash-map works.", "Count the letters."),
+])
+def test_other_forms_of_the_pattern_name_are_hidden(name, leak, fine):
+    plan_ = Plan(spec=spec(), solution={**SOLUTION, "pattern": {**SOLUTION["pattern"], "name": name}})
+
+    def shown(text, size):
+        hider = lessons.Redactor(plan_, 1, "")
+        return "".join(hider.feed(text[i:i + size]) for i in range(0, len(text), size)) + hider.finish()
+
+    padding = " Some more text to fill the buffer." * 5
+    for size in (1, 7, 500):
+        assert not re.search(r"window|hash|pointers", shown(leak + padding, size), re.I), shown(leak, size)
+        assert shown(fine + padding, size) == fine + padding
