@@ -92,9 +92,9 @@ def test_results_before_and_after_a_hang_or_crash_are_kept():
     assert results[1]["timeout"] and "crashed" in results[3]["error"]
 
 
-def test_cases_do_not_share_state():
+def test_cases_share_global_state_as_on_leetcode():
     code = "seen = []\ndef f(n):\n    seen.append(n)\n    return len(seen)\n"
-    assert [r["output"] for r in run_cases(code, "f", [[1], [2]])] == [1, 1]
+    assert [r["output"] for r in run_cases(code, "f", [[1], [2]])] == [1, 2]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows uses a job object instead")

@@ -234,13 +234,18 @@ def explain(exc):
     return f"{type(exc).__name__}: {exc}"[:500] + (f" (line {line})" if line else "")
 
 
-def run(job, args):
+def load(job):
+    """Define the solution once. All cases share it, as on LeetCode, so data kept between calls shows up."""
     ns = {"__name__": "solution"}
     kinds = [*job["param_kinds"], job["return_kind"]]
     for kind in dict.fromkeys(kinds):
         if kind in NODE_CLASSES:
             exec(NODE_CLASSES[kind], ns)
     exec(compile(job["code"], FILENAME, "exec"), ns)
+    return ns
+
+
+def run(job, ns, args):
     function = ns[job["function"]]
     args = [to_nodes(a, k, ns) for a, k in zip(args, job["param_kinds"])]
     tracer = Tracer(job["code"]) if job["trace"] else None
@@ -264,10 +269,12 @@ def main():
     job = json.loads(sys.stdin.read())
     out, sys.stdin = sys.stdout, io.StringIO()
     limit_resources(job["memory_mb"], job["cpu_seconds"], job["watch_memory"], out)
+    ns = None
     for args in job["cases"]:
         sys.stdout = Prints()
         try:
-            result = run(job, args)  # a fresh namespace each time, so cases cannot affect each other
+            ns = ns or load(job)
+            result = run(job, ns, args)
         except BaseException as exc:  # also SystemExit from the solution
             result = {"ok": False, "error": explain(exc)}
         if printed := sys.stdout.getvalue():

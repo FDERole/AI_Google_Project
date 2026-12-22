@@ -2,6 +2,7 @@
 import ast
 import asyncio
 import json
+import logging
 import re
 from dataclasses import dataclass
 from typing import Literal
@@ -13,6 +14,7 @@ from .ollama import OllamaError
 from .verify import check_tools, in_statement, report_for_model, verify
 
 MAX_RETRIES = 3
+log = logging.getLogger("dsa_tutor")
 Kind = Literal["json", "linked_list", "tree"]
 Text = Field(min_length=1)
 STEP = re.compile(r"^\s*#\s*Step\s+(\d+)\b", re.I | re.M)
@@ -102,6 +104,13 @@ class Complexity(BaseModel):
     time_why: str = Text
     space: str = Text
     space_why: str = Text
+
+    @field_validator("time", "space")
+    @classmethod
+    def only_the_formula(cls, value):
+        """Models often write "O(n) because ..." here, although the reason has its own field."""
+        match = re.match(r"\s*(O\((?:[^()]|\([^()]*\))*\))", value)
+        return match.group(1) if match else value
 
 
 class BruteForce(BaseModel):
@@ -214,6 +223,8 @@ def spec_validator(statement):
         spec = Spec.model_validate(raw)
         for example in spec.examples:
             example.from_statement = example.from_statement and in_statement(example, statement)
+        if spec.comparison == "exact" and re.search(r"\bany\s+order\b", statement, re.I):
+            spec.comparison = "any_order"
         spec.examples.sort(key=lambda e: not e.from_statement)  # teach with a real example if there is one
         return Checked(spec)
     return validate
@@ -234,6 +245,8 @@ def solution_validator(spec, tools=None, testing=lambda: None):
     def validate(raw):
         solution = Solution.model_validate(raw)
         solution.brute_force.code = clean_code(solution.brute_force.code)
+        # Step numbers belong to the optimal logic. In the brute force they would point to the wrong steps.
+        solution.brute_force.code = re.sub(r"(#\s*)Step\s+\d+\s*[:.)-]?\s*", r"\1", solution.brute_force.code, flags=re.I)
         solution.optimal.code = clean_code(solution.optimal.code)
         solution.optimal.steps = [re.sub(r"^\s*(?:step\s*)?\d+\s*[.):]\s*", "", s, flags=re.I).strip()
                                   for s in solution.optimal.steps]
@@ -329,6 +342,7 @@ above the lines that carry out each step. Use every step number at least once.
 - complexity (for both): time and space such as "O(n)", with a one-sentence reason for each.
 
 Both solutions must define {name} at the top level with exactly these parameters. Do not use a Solution class. \
+Create every variable inside the function, because it is called many times. \
 Include every import. Do not print or read input."""
 
 
@@ -373,6 +387,7 @@ async def ask(chat, prompt, schema, validate, progress, label, retries=MAX_RETRI
             if "cut off" not in exc.message:
                 raise
             error, reply = "the reply was too long and was cut off, so be shorter", ""
+        log.warning("%s, try %d: the reply was not accepted: %s", label, attempt + 1, error)
         # Only the latest bad reply is sent back, so the prompt stays inside the context window.
         messages = base + ([{"role": "assistant", "content": reply}] if reply else []) + [
             {"role": "user", "content": f"That reply had a problem: {error}\n"

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from dsa_tutor.plan import Example, Solution, Spec, Tools
-from dsa_tutor.verify import check_tools, in_statement, matches, report_for_model, verify
+from dsa_tutor.verify import check_tools, grade, in_statement, matches, report_for_model, verify
 from fakes import SOLUTION, SPEC
 
 TWO_SUM = """Two Sum
@@ -176,3 +176,16 @@ def test_comparisons():
     ({"checker_code": "def is_valid_input(nums, target):\n    return len(nums) in (3, 4) and nums[0] in (2, 3) and target in (6, 9)\n"}, "accepted only")])
 def test_bad_tools_are_explained(changes, message):
     assert message in check_tools(SUM_TOOLS.model_copy(update=changes), two_sum()[0])
+
+
+def test_a_global_dictionary_is_caught():
+    """qwen3.5:9b really wrote this. Every single call works, but the second one uses old data."""
+    leaky = "seen = {}\n" + SUM_FAST.replace("    seen = {}\n", "")
+    report = verify(*two_sum(leaky), SUM_TOOLS)
+    assert report["status"] == "unverified" and "keeps data between calls" in report["case"]["problem"]
+    spec, solution = two_sum()
+    cases = verify(spec, solution, SUM_TOOLS)["cases"]
+    result = grade(spec, cases, leaky)
+    assert result["status"] == "failed" and "inside the function" in result["case"]["note"]
+    assert "case" in grade(spec, cases, "def f(nums, target):\n    return []\n") \
+        and grade(spec, cases, "def f(nums, target):\n    return []\n")["case"]["note"] == ""

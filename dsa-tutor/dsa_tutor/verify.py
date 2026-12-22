@@ -96,6 +96,17 @@ def same_code(a, b):
     return ast.dump(ast.parse(a)) == ast.dump(ast.parse(b))
 
 
+KEEPS_STATE = (" The same input works when it is the only call, so the code keeps data between calls. "
+               "Create every variable inside the function.")
+
+
+def _state_note(code, spec, args, result):
+    """Explain a failure that only happens after earlier calls, for example because of a global dictionary."""
+    alone = _run(code, spec.function_name, [args], spec)[0]
+    same = alone["ok"] == result["ok"] and alone.get("output") == result.get("output")
+    return KEEPS_STATE if alone["ok"] and not same else ""
+
+
 def _describe(result):
     return result["error"] if not result["ok"] else json.dumps(result["output"], ensure_ascii=False)
 
@@ -161,8 +172,12 @@ def verify(spec, solution, tools=None):
                     "optimal": _describe(o), "brute_force": _describe(b)}
             if comparison == "any_valid" and o["ok"] and b["ok"]:
                 unclear = unclear or case
-            else:
-                failure = failure or case
+            elif not failure:
+                failure = case
+                for label, code, result in (("optimal", solution.optimal.code, o),
+                                            ("brute-force", solution.brute_force.code, b)):
+                    if not result.get("timeout") and (note := _state_note(code, spec, args, result)):
+                        case["problem"] += note.replace("the code", f"the {label} code")
 
     if not any(e.from_statement for e in spec.examples):
         notes.append("No example from your problem text could be checked, so both solutions may share the same "
@@ -212,7 +227,8 @@ def grade(spec, cases, code):
         if first is None or (wrong and not first["wrong"]):
             first = {"wrong": wrong, "input": {p.name: a for p, a in zip(spec.params, case["args"])},
                      "expected": json.dumps(case["expected"], ensure_ascii=False), "got": _describe(result),
-                     "printed": result.get("printed")}
+                     "printed": result.get("printed"),
+                     "note": "" if result.get("timeout") else _state_note(code, spec, case["args"], result).strip()}
     if first is None:
         status = "passed" if cases else "unclear"
     else:

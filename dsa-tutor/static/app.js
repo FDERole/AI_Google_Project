@@ -460,6 +460,7 @@ function drawResult({ result, active, outcome, due_on }) {
     rows.push(["Known answer", result.case.expected], ["Your answer", result.case.got]);
     if (result.case.printed) rows.push(["Printed", result.case.printed]);
     box.append(factList(rows));
+    if (result.case.note) box.append(element("p", result.case.note));
   }
   if (result.status === "unclear" && active) {
     box.append(element("p", "This problem can have several right answers, or there was no trusted answer to compare with. Check it yourself."));

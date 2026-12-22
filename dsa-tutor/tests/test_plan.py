@@ -150,3 +150,17 @@ def test_any_order_comparison():
     (15.4, 24, "qwen3.8:27b"), (3, 0, "qwen3.5:4b")])
 def test_model_suggestion(ram, vram, tag):
     assert hardware.suggest(ram, vram) == tag
+
+
+def test_common_small_mistakes_are_cleaned_up():
+    reply = solution()
+    reply["optimal"]["complexity"]["time"] = "O(n log(n)) because we sort first."
+    reply["brute_force"]["code"] = reply["brute_force"]["code"].replace("    best = 0", "    # Step 1: start\n    best = 0")
+
+    async def go():
+        client = Ollama(FakeOllama(solutions=[reply]).transport)
+        return await make_plan(STATEMENT + " Return them in any order.", lambda m, s: client.chat("m", m, schema=s))
+    plan, _ = asyncio.run(go())
+    assert plan.solution.optimal.complexity.time == "O(n log(n))"
+    assert "# start" in plan.solution.brute_force.code and "Step 1" not in plan.solution.brute_force.code
+    assert plan.spec.comparison == "any_order"
