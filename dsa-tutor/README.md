@@ -27,9 +27,9 @@ exists and asks before it downloads anything.
 
 | Memory (RAM or GPU) | Model | Download |
 |---|---|---|
-| 8 GB | `qwen3.5:4b` | about 4 GB |
-| 16 GB | `qwen3.5:9b` | about 8 GB |
-| 24 GB or more | `qwen3.8:27b` | about 19 GB |
+| 8 GB | `qwen3.5:4b` | about 3.3 GB |
+| 16 GB | `qwen3.5:9b` | about 6.6 GB |
+| 24 GB or more | `qwen3.8:27b` | about 18 GB |
 
 A model runs much faster when it fits in GPU memory. If yours does not, a smaller model may be nicer to use.
 
@@ -137,6 +137,10 @@ and network with your permissions. The memory limit is strict on Linux. macOS an
 not been tested on those systems yet.
 
 The server listens on 127.0.0.1 only and refuses requests from other websites. The app sends nothing to the internet.
+
+Ollama is a separate program. When it starts, it tries to contact ollama.com for its cloud features and model
+suggestions. It works without them. To turn this off, set the environment variable `OLLAMA_NO_CLOUD=1` before Ollama
+starts.
 
 Lessons, notes and results are in `data/tutor.db`. Copy that file while the app is stopped to back it up. To remove
 everything, delete this folder, and run `ollama rm` with the model's name.
