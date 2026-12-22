@@ -206,6 +206,17 @@ def step_problem(optimal):
     return "the optimal code has no comments such as '# Step 1' to link it to the steps"
 
 
+def comment_text(lines, start):
+    """The text of the step comment at `start`, with the next comment lines if the sentence goes on there."""
+    text = "".join(re.split(r"\d\s*[:.)-]\s*", lines[start], maxsplit=1)[1:]).strip()
+    for line in lines[start + 1:]:
+        more = re.match(r"\s*#\s*([^A-Z\s].*)", line)
+        if not text or text[-1] in ".!?" or not more or steps_in(line):
+            break
+        text += " " + more.group(1).strip()
+    return text
+
+
 def align_steps(optimal):
     """Make step N of the logic and "# Step N" in the code mean the same thing.
 
@@ -215,13 +226,14 @@ def align_steps(optimal):
     marked = [(i, steps_in(line)) for i, line in enumerate(lines) if steps_in(line)]
     if sorted({n for _, found in marked for n in found}) == list(range(1, len(optimal.steps) + 1)):
         return
-    texts = [re.split(r"\d\s*[:.)-]\s*", lines[i], maxsplit=1)[1:] for i, _ in marked]
-    if len(marked) < 2 or not all(text and text[0].strip() for text in texts):
+    texts = [comment_text(lines, i) for i, _ in marked]
+    if len(marked) < 2 or not all(texts):
         return
-    optimal.steps = [text[0].strip()[:1].upper() + text[0].strip()[1:] for text in texts]
+    optimal.steps = [text[:1].upper() + text[1:] for text in texts]
     for number, (i, _) in enumerate(marked, 1):
         indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
-        lines[i] = f"{indent}# Step {number}: {texts[number - 1][0].strip()}"
+        first = re.split(r"\d\s*[:.)-]\s*", lines[i], maxsplit=1)[1].strip()
+        lines[i] = f"{indent}# Step {number}: {first}"
     optimal.code = "\n".join(lines) + "\n"
 
 

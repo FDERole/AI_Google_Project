@@ -270,3 +270,12 @@ def test_a_brute_force_that_stays_wrong_is_unverified_after_three_retries():
     fake = FakeOllama(solutions=[{**SOLUTION, "brute_force": WRONG_BRUTE}], brutes=[WRONG_BRUTE])
     _, report = plan_and_report(fake)
     assert (report["status"], report["tries"], len(fake.requests)) == ("unverified", 4, 6)
+
+
+def test_a_step_comment_on_two_lines_is_read_whole():
+    code = ("def f(s):\n    # Step 1: set up.\n    # We start at the left.\n    left = 0\n"
+            "    # Step 3: update the best by comparing\n    # the old value with the new one.\n    return left\n")
+    optimal = Plan(spec=spec(), solution=solution(code=code, steps=["a", "b"])).solution.optimal
+    align_steps(optimal)
+    assert optimal.steps == ["Set up.", "Update the best by comparing the old value with the new one."]
+    assert optimal.code == code.replace("Step 3", "Step 2")
