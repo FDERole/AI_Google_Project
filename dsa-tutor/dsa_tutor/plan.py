@@ -1,0 +1,315 @@
+"""The structured plan that every lesson step is based on: ask for it, validate it, retry."""
+import ast
+import json
+import re
+from typing import Literal
+
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+
+from .harness import NODE_CLASSES
+from .ollama import OllamaError
+
+MAX_RETRIES = 3
+Kind = Literal["json", "linked_list", "tree"]
+Text = Field(min_length=1)
+STEP = re.compile(r"^\s*#\s*Step\s+(\d+)\b", re.I | re.M)
+
+
+def parse_value(text):
+    """Accept JSON, and also Python literals, because small models mix them up."""
+    try:
+        return json.loads(text)
+    except ValueError:
+        try:
+            value = ast.literal_eval(text.strip())
+            return json.loads(json.dumps(value))
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            raise ValueError(f"not valid JSON: {text[:80]!r}") from None
+
+
+class Param(BaseModel):
+    name: str = Text
+    kind: Kind
+
+
+class Example(BaseModel):
+    # JSON inside strings: Ollama's structured output cannot express "any JSON value".
+    args_json: str
+    expected_json: str
+    from_statement: bool
+
+    @property
+    def args(self):
+        return parse_value(self.args_json)
+
+    @property
+    def expected(self):
+        return parse_value(self.expected_json)
+
+    @model_validator(mode="after")
+    def check_json(self):
+        if not isinstance(self.args, list):
+            raise ValueError("args_json must be a JSON array holding one value per parameter")
+        self.expected
+        return self
+
+
+class Spec(BaseModel):
+    """Part 1: what the problem asks."""
+    title: str = Text
+    restatement: str = Text
+    inputs: str = Text
+    outputs: str = Text
+    constraints: list[str]
+    edge_cases: list[str] = Field(min_length=1)
+    function_name: str
+    params: list[Param] = Field(min_length=1)
+    return_kind: Kind
+    comparison: Literal["exact", "any_order", "any_valid"]
+    examples: list[Example] = Field(min_length=1)
+    test_inputs_json: list[str]
+
+    @field_validator("function_name")
+    @classmethod
+    def check_name(cls, value):
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", value):
+            raise ValueError("must be a plain Python function name")
+        return value
+
+    @model_validator(mode="after")
+    def check_args(self):
+        count = len(self.params)
+        for number, example in enumerate(self.examples, 1):
+            if len(example.args) != count:
+                raise ValueError(f"example {number} has {len(example.args)} arguments, "
+                                 f"but the function has {count} parameters")
+        for number, text in enumerate(self.test_inputs_json, 1):
+            args = parse_value(text)
+            if not isinstance(args, list) or len(args) != count:
+                raise ValueError(f"test_inputs_json item {number} must be a JSON array of {count} arguments")
+        return self
+
+
+class Complexity(BaseModel):
+    time: str = Text
+    time_why: str = Text
+    space: str = Text
+    space_why: str = Text
+
+
+class BruteForce(BaseModel):
+    logic: str = Text
+    wasted_work: str = Text
+    code: str = Text
+    complexity: Complexity
+
+
+class Pattern(BaseModel):
+    name: str = Text
+    clues: list[str] = Field(min_length=1)
+    why_it_helps: str = Text
+
+
+class Optimal(BaseModel):
+    steps: list[str] = Field(min_length=2)
+    code: str = Text
+    complexity: Complexity
+
+
+class Solution(BaseModel):
+    """Part 2: how to solve it."""
+    brute_force: BruteForce
+    pattern: Pattern
+    optimal: Optimal
+
+
+class Plan(BaseModel):
+    spec: Spec
+    solution: Solution
+
+
+def ollama_schema(model):
+    """Pydantic's JSON schema with references inlined and only the keywords Ollama needs."""
+    root = model.model_json_schema()
+    definitions = root.get("$defs", {})
+
+    def clean(node):
+        if "$ref" in node:
+            return clean(definitions[node["$ref"].rpartition("/")[2]])
+        out = {key: node[key] for key in ("type", "enum", "required") if key in node}
+        if "properties" in node:
+            out["properties"] = {name: clean(child) for name, child in node["properties"].items()}
+        if "items" in node:
+            out["items"] = clean(node["items"])
+        return out
+
+    return clean(root)
+
+
+def extract_json(text):
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("the reply contained no JSON object")
+    return json.loads(text[start:end + 1], strict=False)
+
+
+def clean_code(code):
+    match = re.search(r"```(?:python)?\s*\n(.*?)```", code, re.S)
+    return (match.group(1) if match else code).strip("\n").expandtabs(4).rstrip() + "\n"
+
+
+def check_code(label, code, spec):
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError) as exc:
+        return [f"{label} code is not valid Python: {exc}"]
+    functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    if spec.function_name not in functions:
+        return [f"{label} code must define a top-level function called {spec.function_name}"]
+    arguments = functions[spec.function_name].args
+    required = len(arguments.posonlyargs + arguments.args) - len(arguments.defaults)
+    allowed = len(arguments.posonlyargs + arguments.args)
+    if not (required <= len(spec.params) <= allowed or arguments.vararg):
+        return [f"{label} function {spec.function_name} must take {len(spec.params)} parameters"]
+    return []
+
+
+def step_problems(optimal):
+    """Mistakes in linking code to steps. Worth a retry, but not worth failing the lesson."""
+    used = {int(n) for n in STEP.findall(optimal.code)}
+    wanted = set(range(1, len(optimal.steps) + 1))
+    problems = [f"the optimal code has no '# Step {n}' comment" for n in sorted(wanted - used)]
+    problems += [f"the optimal code has '# Step {n}', but there is no step {n}" for n in sorted(used - wanted)]
+    return problems
+
+
+def validate_spec(raw):
+    return Spec.model_validate(raw), []
+
+
+def solution_validator(spec):
+    def validate(raw):
+        solution = Solution.model_validate(raw)
+        solution.brute_force.code = clean_code(solution.brute_force.code)
+        solution.optimal.code = clean_code(solution.optimal.code)
+        solution.optimal.steps = [re.sub(r"^\s*(?:step\s*)?\d+\s*[.):]\s*", "", s, flags=re.I).strip()
+                                  for s in solution.optimal.steps]
+        errors = (check_code("brute-force", solution.brute_force.code, spec)
+                  + check_code("optimal", solution.optimal.code, spec))
+        if errors:
+            raise ValueError("; ".join(errors))
+        return solution, step_problems(solution.optimal)
+    return validate
+
+
+def explain_error(exc):
+    if isinstance(exc, ValidationError):
+        return "; ".join(f"{'.'.join(map(str, e['loc'])) or 'reply'}: {e['msg']}" for e in exc.errors()[:6])
+    if isinstance(exc, json.JSONDecodeError):
+        return f"the reply was not valid JSON ({exc})"
+    return str(exc)
+
+
+class PlanError(Exception):
+    pass
+
+
+SYSTEM = ("You are an expert in algorithms and Python. You prepare accurate, structured lesson plans. "
+          "Reply with one JSON object and nothing else. Use simple, clear English. Do not use LaTeX.")
+
+SPEC_PROMPT = """Read this coding problem and describe it.
+
+<problem>
+{statement}
+</problem>
+
+Fill in these fields:
+- title: a short name for the problem.
+- restatement: what is asked, in 2 or 3 simple sentences. Do not hint at how to solve it.
+- inputs, outputs: one sentence each.
+- constraints: the limits from the problem. Use an empty list if none are given.
+- edge_cases: 2 to 5 tricky inputs and what should happen.
+- function_name: a Python function name. Use the one in the problem if there is one.
+- params: the function's parameters in order. kind is "json" for normal values, "linked_list" for the head of \
+a linked list, "tree" for the root of a binary tree. Write lists and trees as arrays (trees in level order with null).
+- return_kind: the kind of the returned value. If the problem changes its input in place, return the changed input.
+- comparison: "exact" if there is one right answer, "any_order" if the items of the returned list can be in any \
+order, "any_valid" if several different answers are right.
+- examples: every example in the problem, with from_statement true. If there are none, write one small example and \
+set from_statement to false. args_json is a string holding a JSON array with one value per parameter, such as \
+"[[2, 7, 11, 15], 9]". expected_json is a string holding the answer as JSON, such as "[0, 1]".
+- test_inputs_json: 6 to 10 small valid inputs, including edge cases, each written like args_json. No answers.
+
+If the problem asks for a class with several methods, use a function with two parameters, operations and arguments, \
+which returns the list of results."""
+
+SOLUTION_PROMPT = """Solve this coding problem in Python, first by brute force and then in the best known way.
+
+<problem>
+{statement}
+</problem>
+
+The function must be: {signature}
+{node_note}
+Fill in these fields:
+- brute_force.logic: how the simplest correct solution works, in 2 to 4 sentences.
+- brute_force.wasted_work: exactly which work it repeats or does for nothing.
+- brute_force.code: the full simple solution. It must be correct, even if it is slow.
+- pattern.name: the common name of the pattern behind the best solution, such as "Sliding window".
+- pattern.clues: 2 to 4 clues in this problem's text that point to the pattern.
+- pattern.why_it_helps: how the pattern removes the wasted work.
+- optimal.steps: 3 to 7 short plain-English steps. No code and no numbering.
+- optimal.code: the full best solution with short useful comments. Put a comment "# Step 1", "# Step 2" and so on \
+above the lines that carry out each step. Use every step number at least once.
+- complexity (for both): time and space such as "O(n)", with a one-sentence reason for each.
+
+Both solutions must define {name} at the top level with exactly these parameters. Do not use a Solution class. \
+Include every import. Do not print or read input."""
+
+
+def solution_prompt(statement, spec):
+    signature = f"def {spec.function_name}({', '.join(p.name for p in spec.params)})"
+    used = {p.kind for p in spec.params} | {spec.return_kind}
+    classes = "\n".join(source for kind, source in NODE_CLASSES.items() if kind in used)
+    note = f"These classes already exist. Do not define them again:\n{classes}" if classes else ""
+    return SOLUTION_PROMPT.format(statement=statement, signature=signature, node_note=note, name=spec.function_name)
+
+
+async def ask(chat, prompt, schema, validate, progress, label):
+    """Ask for structured output. On a bad reply, send the error back, up to MAX_RETRIES times."""
+    base = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
+    messages, best = base, None  # best: usable, but with a small flaw
+    for attempt in range(MAX_RETRIES + 1):
+        progress(label, attempt, 0)
+        reply = ""
+        try:
+            async for text in chat(messages, schema):
+                reply += text
+                progress(label, attempt, len(reply))
+            result, soft_errors = validate(extract_json(reply))
+            if not soft_errors or attempt == MAX_RETRIES:
+                return result
+            best, error = result, "; ".join(soft_errors)
+        except (ValueError, RecursionError) as exc:  # includes JSON and Pydantic errors
+            error = explain_error(exc)
+        except OllamaError as exc:
+            if "cut off" not in exc.message:
+                raise
+            error, reply = "the reply was too long and was cut off, so be shorter", ""
+        # Only the latest bad reply is sent back, so the prompt stays inside the context window.
+        messages = base + ([{"role": "assistant", "content": reply}] if reply else []) + [
+            {"role": "user", "content": f"That reply had a problem: {error}\n"
+                                        "Fix it and send the complete JSON object again."}]
+    if best is not None:
+        return best
+    raise PlanError(f"The model could not produce a usable plan after {MAX_RETRIES + 1} tries. "
+                    f"Last problem: {error}")
+
+
+async def make_plan(statement, chat, progress=lambda *_: None):
+    spec = await ask(chat, SPEC_PROMPT.format(statement=statement), ollama_schema(Spec), validate_spec,
+                     progress, "Reading the problem")
+    solution = await ask(chat, solution_prompt(statement, spec), ollama_schema(Solution), solution_validator(spec),
+                         progress, "Working out the solution")
+    return Plan(spec=spec, solution=solution)

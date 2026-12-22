@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSA Tutor</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/theme.js"></script>
+<script src="/static/render.js" defer></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/"><img src="/static/icon.svg" alt="" width="24" height="24">DSA Tutor</a>
+  <button id="model-button" class="quiet" title="Open settings"></button>
+  <button id="theme-button" class="quiet"></button>
+</header>
+<nav id="steps" aria-label="Lesson steps" hidden></nav>
+<div id="notice" role="alert" hidden></div>
+
+<main id="home" hidden>
+  <section>
+    <h1>Paste a problem</h1>
+    <p class="muted">Include the examples and constraints. They make the lesson more accurate.</p>
+    <form id="new-form">
+      <label class="sr-only" for="statement">Problem text</label>
+      <textarea id="statement" rows="14" minlength="20" maxlength="8000" required spellcheck="false"></textarea>
+      <button class="primary" type="submit">Start lesson</button>
+    </form>
+  </section>
+  <section id="recent" hidden>
+    <h2>Your problems</h2>
+    <ul id="recent-list"></ul>
+  </section>
+</main>
+
+<main id="lesson" hidden>
+  <aside aria-label="Problem">
+    <h1 id="problem-title"></h1>
+    <div id="verification"></div>
+    <div id="problem-text"></div>
+  </aside>
+  <article>
+    <div id="planning" hidden></div>
+    <div id="stage" hidden>
+      <h2 id="stage-title" tabindex="-1"></h2>
+      <div id="content" class="prose"></div>
+      <div id="thread"></div>
+      <form id="ask-form">
+        <label id="ask-label" for="question"></label>
+        <textarea id="question" rows="2" maxlength="4000" required></textarea>
+        <button type="submit" id="ask-button"></button>
+      </form>
+      <div class="actions">
+        <button id="next" class="primary"></button>
+        <button id="simplify">Explain more simply</button>
+        <button id="show-code" class="quiet">Show full code now</button>
+      </div>
+    </div>
+  </article>
+</main>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <h2 id="settings-title">Settings</h2>
+  <div id="settings-problem"></div>
+  <label for="model-select">Model</label>
+  <select id="model-select"></select>
+  <p class="muted">Shows the models installed in Ollama on this computer. Your choice is used from now on.</p>
+  <label class="check"><input type="checkbox" id="thinking"> Let the model think before it plans</label>
+  <p class="muted">This can give better solutions, but takes much longer. It only works with models that support thinking.</p>
+  <div class="actions"><button id="settings-save" class="primary">Save</button><button id="settings-close">Close</button></div>
+</dialog>
+</body>
+</html>

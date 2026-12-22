@@ -1,0 +1,127 @@
+import asyncio
+import json
+
+import pytest
+
+from dsa_tutor import hardware, lessons
+from dsa_tutor.ollama import Ollama, OllamaError
+from dsa_tutor.plan import Example, Plan, Solution, Spec, extract_json, make_plan, ollama_schema, parse_value
+from fakes import OPTIMAL, SOLUTION, SPEC, STATEMENT, FakeOllama, solution, spec
+
+
+def plan_with(fake):
+    async def go():
+        client = Ollama(fake.transport)
+        try:
+            return await make_plan(STATEMENT, lambda m, s: client.chat("m", m, schema=s))
+        finally:
+            await client.close()
+    return asyncio.run(go())
+
+
+def test_schema_has_no_references():
+    text = json.dumps([ollama_schema(Spec), ollama_schema(Solution)])
+    assert "$ref" not in text and "$defs" not in text
+
+
+def test_json_is_found_inside_noise():
+    assert extract_json('<think>{"a": 0}</think>Here:\n```json\n{"a": 1}\n```') == {"a": 1}
+
+
+def test_python_literals_are_accepted():
+    assert parse_value("[(1, 2), None, True]") == [[1, 2], None, True]
+    with pytest.raises(ValueError):
+        parse_value("[1, 2")
+
+
+@pytest.mark.parametrize("bad, message", [
+    (spec(examples=[]), "examples"),
+    (spec(examples=[{"args_json": '["a", 1]', "expected_json": "1", "from_statement": True}]), "2 arguments"),
+    (spec(examples=[{"args_json": '["a', "expected_json": "1", "from_statement": True}]), "not valid JSON"),
+    (spec(test_inputs_json=["5"]), "test_inputs_json item 1"),
+    (spec(function_name="a b"), "function name"),
+    ('{"title": "x"', "JSON"),
+])
+def test_bad_spec_is_sent_back_and_fixed(bad, message):
+    fake = FakeOllama(specs=[bad, SPEC])
+    assert plan_with(fake).spec.title == SPEC["title"]
+    retry = fake.requests[1]["messages"]
+    assert message in retry[-1]["content"]
+
+
+@pytest.mark.parametrize("code, message", [
+    ("def length_of_longest_substring(s:\n", "not valid Python"),
+    ("def other(s):\n    return 0\n", "must define"),
+    ("def length_of_longest_substring(s, k):\n    return 0\n", "must take 1"),
+    (OPTIMAL.replace("# Step 3: ", "# "), "no '# Step 3'"),
+])
+def test_bad_code_is_sent_back_and_fixed(code, message):
+    fake = FakeOllama(solutions=[solution(code=code), SOLUTION])
+    assert plan_with(fake).solution.optimal.code == OPTIMAL
+    assert message in fake.requests[2]["messages"][-1]["content"]
+
+
+def test_missing_step_comment_does_not_fail_the_lesson():
+    code = OPTIMAL.replace("# Step 3: ", "# ")
+    fake = FakeOllama(solutions=[solution(code=code)])
+    assert plan_with(fake).solution.optimal.code == code
+    assert len(fake.requests) == 5  # 1 for the problem, 4 tries for the solution
+
+
+def test_flawed_but_usable_reply_beats_a_later_broken_one():
+    code = OPTIMAL.replace("# Step 3: ", "# ")
+    assert plan_with(FakeOllama(solutions=[solution(code=code), "broken"])).solution.optimal.code == code
+
+
+def test_code_fences_and_numbering_are_removed():
+    plan = plan_with(FakeOllama(solutions=[solution(
+        code=f"```python\n{OPTIMAL}```", steps=["1. First", "Step 2: Second", "3) Third", "Fourth"])]))
+    assert plan.solution.optimal.code == OPTIMAL
+    assert plan.solution.optimal.steps == ["First", "Second", "Third", "Fourth"]
+
+
+def test_think_option_is_dropped_if_the_model_does_not_support_it():
+    fake = FakeOllama()
+    original = fake.handle
+
+    def handle(request):
+        import httpx
+        if b'"think"' in request.content:
+            return httpx.Response(400, json={"error": '"m" does not support thinking'})
+        return original(request)
+    fake.handle = handle
+    assert plan_with(fake).spec.title
+
+
+def test_stream_that_stops_early_is_an_error():
+    import httpx
+
+    async def go():
+        client = Ollama(httpx.MockTransport(lambda r: httpx.Response(200, text='{"message":{"content":"hi"}}\n')))
+        async for _ in client.chat("m", []):
+            pass
+    with pytest.raises(OllamaError, match="before finishing"):
+        asyncio.run(go())
+
+
+def test_code_blocks_join_back_to_the_same_code():
+    blocks = lessons.code_blocks(OPTIMAL)
+    assert "\n".join(text for _, text in blocks) == OPTIMAL.rstrip("\n")
+    assert [step for step, _ in blocks] == [None, 1, 2, 3, 4]
+
+
+def test_node_classes_are_part_of_the_copied_code():
+    plan = Plan(spec=spec(params=[{"name": "s", "kind": "linked_list"}]), solution=SOLUTION)
+    assert lessons.full_code(plan).startswith("class ListNode")
+
+
+def test_any_order_comparison():
+    assert lessons.matches([2, 1], [1, 2], "any_order")
+    assert not lessons.matches([2, 1], [1, 2], "exact")
+
+
+@pytest.mark.parametrize("ram, vram, tag", [
+    (7.7, 0, "qwen3.5:4b"), (15.4, 0, "qwen3.5:9b"), (15.4, 8, "qwen3.5:9b"), (23.4, 0, "qwen3.8:27b"),
+    (15.4, 24, "qwen3.8:27b"), (3, 0, "qwen3.5:4b")])
+def test_model_suggestion(ram, vram, tag):
+    assert hardware.suggest(ram, vram) == tag

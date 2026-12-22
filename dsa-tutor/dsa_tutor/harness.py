@@ -1,0 +1,214 @@
+"""Runs one solution inside a separate process. Started by runner.py, never imported by the app.
+
+Reads a job as JSON on stdin and writes a result as JSON on stdout.
+"""
+import io
+import json
+import re
+import sys
+
+MAX_ROWS = 300
+MAX_VALUE = 80
+FILENAME = "<solution>"
+
+NODE_CLASSES = {
+    "linked_list": '''class ListNode:
+    def __init__(self, val=0, next=None):
+        self.val = val
+        self.next = next
+''',
+    "tree": '''class TreeNode:
+    def __init__(self, val=0, left=None, right=None):
+        self.val = val
+        self.left = left
+        self.right = right
+''',
+}
+
+
+def limit_resources(memory_mb, cpu_seconds):
+    try:
+        import resource
+    except ImportError:  # Windows
+        return
+    limits = [("RLIMIT_AS", memory_mb * 1024 * 1024), ("RLIMIT_CPU", cpu_seconds),
+              ("RLIMIT_FSIZE", 5 * 1024 * 1024), ("RLIMIT_CORE", 0)]
+    for name, value in limits:
+        try:
+            resource.setrlimit(getattr(resource, name), (value, value))
+        except (AttributeError, ValueError, OSError):
+            pass  # not supported here, e.g. RLIMIT_AS on macOS
+
+
+class Prints(io.StringIO):
+    """Collects print() output, but only the first part of it."""
+    def write(self, text):
+        if self.tell() < 10_000:
+            super().write(text[:10_000])
+        return len(text)
+
+
+def to_nodes(value, kind, ns):
+    if kind == "linked_list":
+        head = None
+        for item in reversed(value or []):
+            head = ns["ListNode"](item, head)
+        return head
+    if kind == "tree":
+        if not value or value[0] is None:
+            return None
+        items = iter(value)
+        root = ns["TreeNode"](next(items))
+        queue = [root]
+        for node in queue:
+            for side in ("left", "right"):
+                item = next(items, None)
+                if item is not None:
+                    child = ns["TreeNode"](item)
+                    setattr(node, side, child)
+                    queue.append(child)
+        return root
+    return value
+
+
+def from_nodes(value, kind):
+    if kind == "linked_list":
+        out = []
+        while value is not None:
+            if len(out) > 10_000:
+                raise ValueError("the returned linked list has a cycle")
+            out.append(value.val)
+            value = value.next
+        return out
+    if kind == "tree":
+        out, queue = [], [value]
+        for node in queue:
+            out.append(None if node is None else node.val)
+            if node is not None:
+                queue += [node.left, node.right]
+            if len(out) > 10_000:
+                raise ValueError("the returned tree has a cycle")
+        while out and out[-1] is None:
+            out.pop()
+        return out
+    return value
+
+
+def jsonable(value):
+    if isinstance(value, dict):
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((jsonable(v) for v in value), key=repr)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    raise TypeError(f"the function returned a {type(value).__name__}, which is not a plain value")
+
+
+def show(value):
+    name = type(value).__name__
+    try:
+        if name == "ListNode":
+            seen = []
+            while value is not None and len(seen) < 12:
+                seen.append(repr(value.val))
+                value = value.next
+            text = " -> ".join(seen + (["..."] if value is not None else []))
+        elif name == "TreeNode":
+            text = f"node {value.val!r}"
+        elif type(value).__repr__ is object.__repr__:
+            text = f"{name}({', '.join(f'{k}={v!r}' for k, v in vars(value).items())})"
+        else:
+            text = repr(value)
+    except Exception:
+        text = name
+    return text if len(text) <= MAX_VALUE else text[:MAX_VALUE - 3] + "..."
+
+
+class Tracer:
+    """Records local variables after each line of the solution has really run."""
+
+    def __init__(self, code):
+        self.rows, self.truncated = [], False
+        self.pending = {}  # frame -> line that is running now
+        self.depth = {}
+        self.steps, step = {}, None
+        for number, line in enumerate(code.splitlines(), 1):
+            if re.match(r"(def|class)\b", line):
+                step = None  # a new top-level block starts outside any step
+            match = re.match(r"\s*#\s*Step\s+(\d+)", line, re.I)
+            if match:
+                step = int(match.group(1))
+            self.steps[number] = step
+
+    def record(self, frame, returned=None):
+        line = self.pending.get(frame)
+        if line is None:
+            return
+        if len(self.rows) >= MAX_ROWS:
+            self.truncated = True
+            return
+        values = {name: show(value) for name, value in frame.f_locals.items()
+                  if not name.startswith(("__", ".")) and not callable(value)}
+        row = {"step": self.steps.get(line), "function": frame.f_code.co_name,
+               "depth": self.depth.get(frame, 0), "vars": values}
+        if returned is not None:
+            row["returned"] = returned
+        self.rows.append(row)
+
+    def __call__(self, frame, event, arg):
+        if frame.f_code.co_filename != FILENAME or frame.f_code.co_name.startswith("<"):
+            return None
+        if event == "call":
+            self.depth[frame] = self.depth.get(frame.f_back, -1) + 1
+            return self
+        if event == "line":
+            self.record(frame)
+            self.pending[frame] = frame.f_lineno
+        elif event == "return":
+            self.record(frame, show(arg))
+            self.pending.pop(frame, None)
+            self.depth.pop(frame, None)
+        return self
+
+
+def run(job):
+    ns = {"__name__": "solution"}
+    kinds = [*job["param_kinds"], job["return_kind"]]
+    for kind in dict.fromkeys(kinds):
+        if kind in NODE_CLASSES:
+            exec(NODE_CLASSES[kind], ns)
+    exec(compile(job["code"], FILENAME, "exec"), ns)
+    function = ns[job["function"]]
+    args = [to_nodes(a, k, ns) for a, k in zip(job["args"], job["param_kinds"])]
+    tracer = Tracer(job["code"]) if job["trace"] else None
+    result = {}
+    try:
+        sys.settrace(tracer)
+        try:
+            value = function(*args)
+        finally:
+            sys.settrace(None)
+        result = {"ok": True, "output": jsonable(from_nodes(value, job["return_kind"]))}
+    except Exception as exc:
+        result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]}
+    if tracer:
+        result["rows"], result["truncated"] = tracer.rows, tracer.truncated
+    return result
+
+
+def main():
+    job = json.loads(sys.stdin.read())
+    limit_resources(job["memory_mb"], job["cpu_seconds"])
+    out, sys.stdout, sys.stdin = sys.stdout, Prints(), io.StringIO()
+    try:
+        text = json.dumps(run(job))
+    except BaseException as exc:  # also SystemExit from the solution
+        text = json.dumps({"ok": False, "error": f"{type(exc).__name__}: {exc}"[:500]})
+    out.write(text)
+    out.flush()
+
+
+if __name__ == "__main__":
+    main()
