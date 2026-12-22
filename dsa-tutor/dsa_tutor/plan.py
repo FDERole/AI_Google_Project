@@ -404,9 +404,9 @@ async def ask(chat, prompt, schema, validate, progress, label, retries=MAX_RETRI
         except (ValueError, RecursionError) as exc:  # includes JSON and Pydantic errors
             error = explain_error(exc)
         except OllamaError as exc:
-            if "cut off" not in exc.message:
+            if not exc.retry:
                 raise
-            error, reply = "the reply was too long and was cut off, so be shorter", ""
+            error, reply = exc.retry, ""
         log.warning("%s, try %d: the reply was not accepted: %s", label, attempt + 1, error)
         # Only the latest bad reply is sent back, so the prompt stays inside the context window.
         messages = base + ([{"role": "assistant", "content": reply}] if reply else []) + [

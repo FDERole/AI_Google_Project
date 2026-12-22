@@ -107,11 +107,24 @@
 <dialog id="settings" aria-labelledby="settings-title">
   <h2 id="settings-title">Settings</h2>
   <div id="settings-problem"></div>
-  <label for="model-select">Model</label>
+  <h3>With internet: Gemini</h3>
+  <label class="check"><input type="checkbox" id="gemini-on"> Use Gemini when there is internet</label>
+  <p class="muted">Your problem text, ideas, questions and code are sent to Google, which may use them to improve its products if your key is on the free tier.</p>
+  <div id="gemini-options">
+    <label for="gemini-model">Gemini model</label>
+    <select id="gemini-model"></select>
+    <label for="gemini-key">API key</label>
+    <input id="gemini-key" type="password" autocomplete="off" spellcheck="false" maxlength="500">
+    <p class="muted" id="gemini-key-status"></p>
+    <button id="gemini-key-remove" type="button">Remove saved key</button>
+  </div>
+  <h3>Without internet: Ollama</h3>
+  <div id="backup-problem"></div>
+  <label for="model-select">Ollama model</label>
   <select id="model-select"></select>
-  <p class="muted">Shows the models installed in Ollama on this computer. Your choice is used from now on.</p>
+  <p class="muted">Shows the models installed on this computer. Used when Gemini is off or cannot be reached.</p>
   <label class="check"><input type="checkbox" id="thinking"> Let the model think before it plans</label>
-  <p class="muted">This can give better solutions, but takes much longer. It only works with models that support thinking.</p>
+  <p class="muted">This can give better solutions, but takes much longer. It only affects Ollama models that support thinking.</p>
   <div class="actions"><button id="settings-save" class="primary">Save</button><button id="settings-close">Close</button></div>
 </dialog>
 </body>

@@ -8,9 +8,10 @@ BASE_URL = "http://localhost:11434"
 
 
 class OllamaError(Exception):
-    def __init__(self, message, fix=""):
+    def __init__(self, message, fix="", retry=""):
+        """retry: what to tell the model, if asking again could help."""
         super().__init__(message)
-        self.message, self.fix = message, fix
+        self.message, self.fix, self.retry = message, fix, retry
 
 
 def start_fix():
@@ -94,7 +95,8 @@ class Ollama:
                         if chunk.get("done"):
                             finished = True
                             if chunk.get("done_reason") == "length":
-                                raise OllamaError("The model's reply was too long and was cut off.", "Try again.")
+                                raise OllamaError("The model's reply was too long and was cut off.", "Try again.",
+                                                  retry="the reply was too long and was cut off, so be shorter")
                     if not finished:
                         raise OllamaError("Ollama stopped before finishing its reply.", "Try again.")
                     return

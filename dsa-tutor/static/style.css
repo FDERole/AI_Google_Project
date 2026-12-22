@@ -77,7 +77,7 @@ select { width: 100%; padding: .5rem; }
 #filters > div:first-child { flex: 1 1 280px; }
 #filters > div { flex: 0 1 220px; }
 #filters label { display: block; font-size: .92rem; font-weight: 600; margin-bottom: .3rem; }
-input[type="search"] { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; width: 100%; padding: .45rem .6rem; }
+input[type="search"], input[type="password"] { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; width: 100%; padding: .45rem .6rem; }
 .nav { color: var(--muted); text-decoration: none; font-size: .9rem; padding: .45rem .9rem; }
 .nav:hover { color: var(--text); }
 

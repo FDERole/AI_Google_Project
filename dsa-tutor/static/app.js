@@ -102,7 +102,8 @@ async function attempt(action) {
 
 async function refreshStatus() {
   status = await getJson("/status");
-  $("model-button").textContent = status.ok ? status.model : "Model not ready";
+  $("model-button").textContent = !status.ok ? "Model not ready"
+    : status.gemini.reachable === false ? `${status.active} (offline)` : status.active;
   $("model-button").classList.toggle("bad", !status.ok);
   return status;
 }
@@ -121,14 +122,34 @@ async function openSettings() {
     new Option(`${m.name} (${(m.size / 1e9).toFixed(1)} GB)`, m.name, false, m.name === status.model)));
   $("model-select").disabled = !status.models.length;
   $("thinking").checked = status.thinking;
+  $("backup-problem").replaceChildren(...(status.backup_error ? [errorBox(new AppError(status.backup_error, status.backup_fix))] : []));
+  const gemini = status.gemini;
+  $("gemini-on").checked = gemini.on;
+  $("gemini-options").hidden = !gemini.on;
+  $("gemini-model").replaceChildren(...[...new Set([gemini.model, ...gemini.models])].map((name) => new Option(name)));
+  $("gemini-key").value = "";
+  $("gemini-key").placeholder = gemini.key_saved ? "Saved. Paste a new key to replace it" : "Paste your Google API key";
+  $("gemini-key-status").textContent = gemini.key_saved ? "Your key is saved in the data folder on this computer."
+    : "Copy it from aistudio.google.com/apikey. It is saved on this computer and sent only to Google.";
+  $("gemini-key-remove").hidden = !gemini.key_saved;
   if (!$("settings").open) $("settings").showModal();
 }
 
 async function saveSettings() {
   try {
-    await call("/settings", { method: "PUT", body: { model: $("model-select").value || null, thinking: $("thinking").checked } });
+    const key = $("gemini-key").value.trim();
+    await call("/settings", { method: "PUT", body: {
+      model: $("model-select").value || null, thinking: $("thinking").checked, gemini: $("gemini-on").checked,
+      gemini_model: $("gemini-model").value, ...(key && $("gemini-on").checked ? { gemini_key: key } : {}) } });
     $("settings").close();
     await checkStatus();
+  } catch (error) { $("settings-problem").replaceChildren(errorBox(error)); }
+}
+
+async function removeKey() {
+  try {
+    await call("/settings", { method: "PUT", body: { gemini_key: "", gemini: false } });
+    await openSettings();
   } catch (error) { $("settings-problem").replaceChildren(errorBox(error)); }
 }
 
@@ -327,7 +348,7 @@ function drawPlanning() {
   const p = problem.progress || { label: "Preparing", attempt: 1, characters: 0 };
   const again = p.attempt > 1 ? ` The last reply had a mistake, so this is try ${p.attempt}.` : "";
   $("planning").innerHTML = `<h2>Preparing your lesson</h2><p class="working">${escapeHtml(p.label)}${p.characters ? `, ${p.characters} characters so far` : ""}</p>
-    <p class="muted">${again} This can take several minutes without a dedicated graphics card. You can close this page and come back, as long as the app keeps running.</p>
+    <p class="muted">${again} ${problem.model.startsWith("gemini-") ? "Gemini is preparing it." : "This can take several minutes without a dedicated graphics card."} You can close this page and come back, as long as the app keeps running.</p>
     <p>While you wait, think about how you would solve it. You will be asked in step 2.</p>`;
 }
 
@@ -628,6 +649,8 @@ $("show-code").onclick = () => attempt(async () => {
 
 $("model-button").onclick = () => attempt(openSettings);
 $("settings-save").onclick = saveSettings;
+$("gemini-on").onchange = () => { $("gemini-options").hidden = !$("gemini-on").checked; };
+$("gemini-key-remove").onclick = removeKey;
 $("settings-close").onclick = () => $("settings").close();
 $("theme-button").onclick = () => {
   const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

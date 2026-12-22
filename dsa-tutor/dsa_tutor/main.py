@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
@@ -14,6 +15,7 @@ from pydantic import BaseModel, Field
 from . import hardware, lessons
 from . import progress as rules
 from .db import Database
+from .gemini import DEFAULT, Gemini, GeminiUnavailable, is_gemini
 from .ollama import Ollama, OllamaError, model_missing
 from .plan import Plan, PlanError, check_code, make_plan
 from .runner import run_code
@@ -47,15 +49,19 @@ class Notes(BaseModel):
 class Settings(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=200)
     thinking: bool | None = None
+    gemini: bool | None = None
+    gemini_model: str | None = Field(default=None, max_length=100, pattern=r"^gemini-[a-zA-Z0-9_.-]+$")
+    gemini_key: str | None = Field(default=None, max_length=500)  # empty: remove the saved key
 
 
 def short_title(statement):
     return next((line.strip() for line in statement.splitlines() if line.strip()), "Untitled")[:80]
 
 
-def create_app(database=None, ollama=None, today=date.today):
+def create_app(database=None, ollama=None, today=date.today, gemini=None):
     db = database or Database()
     llm = ollama or Ollama()
+    gemini = gemini or Gemini(db.path.parent / "gemini-key.txt")
     tasks, progress = {}, {}
 
     @asynccontextmanager
@@ -67,6 +73,7 @@ def create_app(database=None, ollama=None, today=date.today):
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
         await llm.close()
+        await gemini.close()
 
     # The interactive API docs load files from a CDN, so they are off.
     app = FastAPI(title="DSA Tutor", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -107,8 +114,44 @@ def create_app(database=None, ollama=None, today=date.today):
         num_ctx = 16_384 if thinking else 8_192
         return lambda messages, **extra: llm.chat(model, messages, num_ctx=num_ctx, **options, **extra)
 
+    def gemini_model():
+        return db.get_setting("gemini_model") or DEFAULT
+
+    async def pick_model():
+        """Gemini if it is turned on and can be reached, otherwise the Ollama model."""
+        if not db.get_setting("gemini", False):
+            return await ready_model()
+        try:
+            await gemini.models()
+            return gemini_model()
+        except GeminiUnavailable:
+            return await backup_model()
+
+    async def backup_model():
+        try:
+            return await ready_model()
+        except OllamaError as exc:
+            raise OllamaError(f"Gemini cannot be reached, so Ollama is needed. {exc.message}", exc.fix) from None
+
     async def teaching_chat():
-        return make_chat(await ready_model(), db.get_setting("thinking", False))
+        model = await pick_model()
+        thinking = db.get_setting("thinking", False)
+        if not is_gemini(model):
+            return make_chat(model, thinking)
+
+        async def chat(messages):
+            started = False
+            try:
+                async for text in gemini.chat(model, messages):
+                    started = True
+                    yield text
+                return
+            except GeminiUnavailable:
+                if started:  # half a reply from each model would not make sense
+                    raise
+            async for text in make_chat(await backup_model(), thinking)(messages):
+                yield text
+        return chat
 
     def load(problem_id):
         problem = db.get_problem(problem_id)
@@ -197,11 +240,24 @@ def create_app(database=None, ollama=None, today=date.today):
     async def prepare(problem_id, statement, model):
         def report(label, attempt, characters):
             progress[problem_id] = {"label": label, "attempt": attempt + 1, "characters": characters}
-        thinking = db.get_setting("thinking", False)
-        chat = make_chat(model, thinking, think=thinking, temperature=0.1,
-                         num_predict=10_000 if thinking else 4_096)
+
+        def plan_with(model):
+            if is_gemini(model):
+                return make_plan(statement, lambda messages, schema: gemini.chat(
+                    model, messages, schema=schema), report)
+            thinking = db.get_setting("thinking", False)
+            chat = make_chat(model, thinking, think=thinking, temperature=0.1,
+                             num_predict=10_000 if thinking else 4_096)
+            return make_plan(statement, lambda messages, schema: chat(messages, schema=schema), report)
+
         try:
-            plan, tests = await make_plan(statement, lambda messages, schema: chat(messages, schema=schema), report)
+            try:
+                plan, tests = await plan_with(model)
+            except GeminiUnavailable:  # the internet went away, so start again with Ollama
+                model = await backup_model()
+                db.update_problem(problem_id, model=model)
+                report("Gemini cannot be reached. Starting again with Ollama", 0, 0)
+                plan, tests = await plan_with(model)
             report("Running the code on the example", 0, 0)
             spec = plan.spec
             trace = await asyncio.to_thread(
@@ -231,8 +287,11 @@ def create_app(database=None, ollama=None, today=date.today):
     @app.get("/api/status")
     async def status():
         model = chosen_model()
+        on = db.get_setting("gemini", False)
         result = {"model": model, "thinking": db.get_setting("thinking", False), "models": [],
-                  "ok": False, "error": None, "fix": None}
+                  "ok": False, "error": None, "fix": None, "active": model,
+                  "gemini": {"on": on, "model": gemini_model(), "key_saved": bool(gemini.key()), "reachable": None,
+                             "models": []}}
         try:
             result["models"] = await llm.models()
             if model not in {m["name"] for m in result["models"]}:
@@ -240,6 +299,18 @@ def create_app(database=None, ollama=None, today=date.today):
             result["ok"] = True
         except OllamaError as exc:
             result["error"], result["fix"] = exc.message, exc.fix
+        if on:
+            try:
+                result["gemini"]["models"] = await gemini.models()
+                result["gemini"]["reachable"] = True
+                result["active"] = gemini_model()
+                # Ollama is only the backup now, so a problem with it is shown in Settings.
+                result["backup_error"], result["backup_fix"] = result["error"], result["fix"]
+                result |= {"ok": True, "error": None, "fix": None}
+            except GeminiUnavailable:
+                result["gemini"]["reachable"] = False
+            except OllamaError as exc:
+                result |= {"ok": False, "error": exc.message, "fix": exc.fix}
         return result
 
     @app.put("/api/settings")
@@ -250,6 +321,18 @@ def create_app(database=None, ollama=None, today=date.today):
             db.set_setting("model", settings.model)
         if settings.thinking is not None:
             db.set_setting("thinking", settings.thinking)
+        if settings.gemini_model is not None:
+            db.set_setting("gemini_model", settings.gemini_model)
+        if settings.gemini_key is not None:
+            key = settings.gemini_key.strip()
+            if not key:
+                gemini.remove_key()
+            elif re.fullmatch(r"[\w.-]{20,}", key, re.ASCII):
+                await gemini.save_key(key)
+            else:
+                raise HTTPException(400, "This does not look like a Google API key. Copy the whole key and try again.")
+        if settings.gemini is not None:
+            db.set_setting("gemini", settings.gemini)
         return await status()
 
     # problems
@@ -270,7 +353,7 @@ def create_app(database=None, ollama=None, today=date.today):
     @app.post("/api/problems", status_code=201)
     async def add_problem(new: NewProblem):
         statement = new.statement.strip()
-        model = await ready_model()
+        model = await pick_model()
         problem_id = db.add_problem(short_title(statement), statement, model)
         start_planning(problem_id, statement, model)
         return public(load(problem_id))
@@ -293,7 +376,7 @@ def create_app(database=None, ollama=None, today=date.today):
         verified = problem["report"] and problem["report"]["status"] == "passed"
         if problem["status"] == "planning" or (problem["status"] == "ready" and verified):
             raise HTTPException(409, "Only a failed or unverified lesson can be prepared again.")
-        model = await ready_model()
+        model = await pick_model()
         db.reset_lesson(problem_id)
         db.update_problem(problem_id, model=model)
         start_planning(problem_id, problem["statement"], model)

@@ -2,7 +2,8 @@
 
 A local web app that teaches you to solve data-structure and algorithm problems in Python. You paste a problem, and it
 takes you from brute force to the best solution, one step at a time. It uses a model running in
-[Ollama](https://ollama.com) on your own computer. After setup it needs no internet, account or API key.
+[Ollama](https://ollama.com) on your own computer. After setup it needs no internet, account or API key. If you like, it can
+use Google Gemini while you are online, and go back to Ollama when you are not.
 
 ## Set up (once, needs internet)
 
@@ -108,6 +109,27 @@ ollama pull qwen3.5:4b
 "Let the model think before it plans" can give better solutions, but takes much longer. Ollama's cloud models are not
 listed, because they need the internet.
 
+## Use Gemini when you are online (optional)
+
+Gemini is off until you turn it on. It is much faster than a local model on a computer without a dedicated graphics card.
+
+1. Copy your key from [Google AI Studio](https://aistudio.google.com/apikey).
+2. Press the model name at the top right and tick **Use Gemini when there is internet**.
+3. Paste the key and press **Save**. The app checks it before saving.
+
+| Situation | What answers |
+|---|---|
+| Online | Gemini |
+| No internet | Ollama. The model name shows "(offline)" |
+| Internet lost while a lesson is being prepared | Ollama starts that lesson again |
+| Key refused, or request limit reached | Nothing. You see the problem and the fix, and can turn Gemini off |
+
+Your problem text, ideas, questions and code are sent to Google. On the free tier, Google may use them to improve its
+products, so do not paste confidential code. Your key's limits are shown in Google AI Studio. If billing is on for your
+key, requests can cost money.
+
+The key is saved as plain text in `data/gemini-key.txt`. Do not share the `data` folder. **Remove saved key** deletes it.
+
 ## Check that it works offline
 
 1. Do the setup and start the app once.
@@ -124,6 +146,8 @@ listed, because they need the internet.
 | "Ollama is not running" | Open the Ollama app, or run `ollama serve` in a terminal |
 | "The model ... is not installed" | Go online and run the `ollama pull` command shown, or choose another model |
 | "Port 8765 is already in use" | The app is probably already running. Open http://127.0.0.1:8765, or start with `--port 8766` |
+| "Google did not accept the API key" | Copy the whole key again from Google AI Studio and paste it in Settings |
+| "You have reached the request limit" | Wait a minute, choose another Gemini model, or turn Gemini off |
 | Not enough memory | Close other apps or choose a smaller model |
 | Very slow | Look at Memory in Task Manager: above about 90%, close other apps. Choose a smaller model and turn off thinking. `ollama ps` shows whether the GPU is used |
 | Often "Unverified" | Paste the full problem with examples, press **Prepare again**, turn on thinking, or use a larger model |
@@ -137,7 +161,8 @@ limit, a memory limit and a temporary folder. **This is not a full security sand
 and network with your permissions. The memory limit is strict on Linux. macOS and Windows use other methods, which have
 not been tested on those systems yet.
 
-The server listens on 127.0.0.1 only and refuses requests from other websites. The app sends nothing to the internet.
+The server listens on 127.0.0.1 only and refuses requests from other websites. The app sends nothing to the internet
+unless you turn on Gemini.
 
 Ollama is a separate program. When it starts, it tries to contact ollama.com for its cloud features and model
 suggestions. It works without them. To turn this off, set the environment variable `OLLAMA_NO_CLOUD=1` before Ollama
@@ -148,7 +173,7 @@ everything, delete this folder, and run `ollama rm` with the model's name.
 
 ## Tests
 
-The tests use a fake Ollama, so they need no model.
+The tests use a fake Ollama and a fake Gemini, so they need no model or key.
 
 ```bash
 .venv/bin/pip install -r requirements-dev.txt
@@ -167,4 +192,4 @@ On Windows, use `.venv\Scripts\` in place of `.venv/bin/`.
 | `dsa_tutor/runner.py`, `harness.py` | Running and tracing code in a separate process |
 | `dsa_tutor/lessons.py` | The text and prompts of each step |
 | `dsa_tutor/progress.py` | Results, retry dates and pattern names |
-| `dsa_tutor/main.py`, `ollama.py`, `db.py` | The server, the Ollama client and the database |
+| `dsa_tutor/main.py`, `ollama.py`, `gemini.py`, `db.py` | The server, the model clients and the database |

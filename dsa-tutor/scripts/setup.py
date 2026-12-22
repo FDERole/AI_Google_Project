@@ -1,4 +1,4 @@
-"""One-time setup. This is the only part of DSA Tutor that uses the internet."""
+"""One-time setup. After it, DSA Tutor needs the internet only if you turn on Gemini."""
 import json
 import os
 import shutil
