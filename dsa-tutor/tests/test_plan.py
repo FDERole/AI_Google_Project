@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from dsa_tutor import hardware, lessons
+from dsa_tutor import hardware, lessons, plan
 from dsa_tutor.harness import steps_in
 from dsa_tutor.ollama import Ollama, OllamaError
 from dsa_tutor.plan import Example, Optimal, Plan, Solution, Spec, align_steps, extract_json, make_plan, ollama_schema, parse_value
@@ -199,3 +199,35 @@ def test_steps_and_code_numbers_that_differ_are_aligned():
 def test_combined_steps_are_all_shown():
     blocks = lessons.code_blocks(OPTIMAL.replace("# Step 2:", "# Step 2 & 3:"))
     assert blocks[2][0] == [2, 3]
+
+
+COINS = """Coin Change. Return the fewest coins that make up amount, or -1.
+Example 1: Input: coins = [1,2,5], amount = 11 Output: 3
+Example 2: Input: coins = [2], amount = 3 Output: -1"""
+
+
+def coin_spec(second):
+    return spec(params=[{"name": "coins", "kind": "json"}, {"name": "amount", "kind": "json"}], test_inputs_json=["[[5], 3]"], examples=[
+        {"args_json": "[[1,2,5], 11]", "expected_json": "3", "from_statement": True},
+        {"args_json": second, "expected_json": "-1", "from_statement": True}])
+
+
+def test_an_example_copied_without_its_brackets_is_asked_for_again():
+    validate = plan.spec_validator(COINS)
+    bad, good = validate(coin_spec("[2, 3]")), validate(coin_spec("[[2], 3]"))
+    assert "1 of the examples" in bad.flaw and bad.error is None
+    assert good.flaw is None and good.rank > bad.rank
+
+
+def test_a_repeated_mistake_gets_a_stronger_message():
+    prompts = []
+
+    async def chat(messages, _schema):
+        prompts.append(messages[-1]["content"])
+        yield "{}"
+
+    def validate(_raw):
+        return plan.Checked("x", error="wrong answer")
+
+    asyncio.run(plan.ask(chat, "p", {}, validate, lambda *_: None, "Label"))
+    assert ["in a different way" in p for p in prompts] == [False, False, True, True]

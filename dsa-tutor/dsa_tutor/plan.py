@@ -237,6 +237,11 @@ class Checked:
         return self.score, not self.flaw
 
 
+def missing_examples(spec, statement):
+    """How many examples of the problem text were not copied correctly. Each one has a line like "Output: 3"."""
+    return max(0, len(re.findall(r"\boutput\s*:", statement, re.I)) - sum(e.from_statement for e in spec.examples))
+
+
 def spec_validator(statement):
     def validate(raw):
         spec = Spec.model_validate(raw)
@@ -245,7 +250,11 @@ def spec_validator(statement):
         if spec.comparison == "exact" and re.search(r"\bany\s+order\b", statement, re.I):
             spec.comparison = "any_order"
         spec.examples.sort(key=lambda e: not e.from_statement)  # teach with a real example if there is one
-        return Checked(spec)
+        missing = missing_examples(spec, statement)
+        flaw = (f"{missing} of the examples in the problem are missing or do not match its text. Copy every example. "
+                "args_json must hold one value for each parameter, and a list keeps its own brackets: "
+                "nums = [2], k = 3 is written [[2], 3]") if missing else None
+        return Checked(spec, flaw=flaw, score=-missing)
     return validate
 
 
@@ -386,7 +395,7 @@ async def ask(chat, prompt, schema, validate, progress, label, retries=MAX_RETRI
     Returns the best usable reply and the number of tries, or raises PlanError if none was usable.
     """
     base = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}]
-    messages, best = base, None
+    messages, best, previous = base, None, None
     for attempt in range(retries + 1):
         progress(label, attempt, 0)
         reply = ""
@@ -408,9 +417,12 @@ async def ask(chat, prompt, schema, validate, progress, label, retries=MAX_RETRI
                 raise
             error, reply = exc.retry, ""
         log.warning("%s, try %d: the reply was not accepted: %s", label, attempt + 1, error)
+        again = ("\nThis is the same problem as last time, so your correction did not work. Write that part again "
+                 "from the beginning, in a different way.") if error == previous else ""
+        previous = error
         # Only the latest bad reply is sent back, so the prompt stays inside the context window.
         messages = base + ([{"role": "assistant", "content": reply}] if reply else []) + [
-            {"role": "user", "content": f"That reply had a problem: {error}\n"
+            {"role": "user", "content": f"That reply had a problem: {error}{again}\n"
                                         "Fix it and send the complete JSON object again."}]
     if best is None:
         raise PlanError(f"The model could not produce a usable plan after {retries + 1} tries. "
@@ -432,4 +444,6 @@ async def make_plan(statement, chat, progress=lambda *_: None):
         solution_validator(spec, tools, lambda: progress("Testing the solutions", 0, 0)),
         progress, "Working out the solution")
     report["tries"] = tries
+    if missing := missing_examples(spec, statement):
+        report["notes"].append(f"{missing} of the examples in the problem text could not be read, so they were not tested.")
     return Plan(spec=spec, solution=solution), report
